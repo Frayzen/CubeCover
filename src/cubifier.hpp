@@ -13,20 +13,19 @@ class Cubifier {
 private:
   ElementMatrix computeHexaStiffness(const std::array<Vertex, 8> &X);
   void build();
-  void applyConstraints(const Eigen::Tensor<NodeId, DIMENSION> &nodeIds,
-                        const Voxel &start, std::vector<bool> &constrainedFlag,
-                        bool last);
 
 public:
   std::vector<Hex> hexes;
   std::vector<Vertex> vertices;
-  std::vector<bool> constrainedFlag;
 
   const SurfaceMesh &surfaceMesh;
   const VoxelMesh &mesh;
   const PrimalRegion &region;
 
+  Eigen::Matrix<bool, Eigen::Dynamic, 3> constrained;
+
   std::vector<Voxel> nodeGridCoordinates;
+  std::vector<std::array<NodeId, NB_NODE_PER_QUAD>> quads;
 
   Cubifier(const SurfaceMesh &surfaceMesh, PrimalRegion &primalRegion)
       : surfaceMesh(surfaceMesh), mesh(surfaceMesh.m), region(primalRegion) {

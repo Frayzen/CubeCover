@@ -95,7 +95,6 @@ ElementMatrix Cubifier::computeHexaStiffness(const std::array<Vertex, 8> &X) {
 void Cubifier::build() {
   vertices.clear();
   hexes.clear();
-  constrainedFlag.clear();
 
   const auto start = region.startVoxel;
   const auto diff = region.endVoxel - start;
@@ -174,6 +173,8 @@ void Cubifier::build() {
   for (auto &sId : region.surfaceIds) {
     const Surface &surface = surfaceMesh.surfaces[sId];
     for (QuadId quadId : surface.quads) {
+      std::array<NodeId, NB_NODE_PER_QUAD> quad;
+      size_t i = 0;
       for (const auto surfaceNodeId : surfaceMesh.quads[quadId]) {
         auto nodePos = surfaceMesh.nodes[surfaceNodeId] - start;
         const NodeId id = nodeIds(nodePos.x(), nodePos.y(), nodePos.z());
@@ -182,7 +183,9 @@ void Cubifier::build() {
               "Surface node does not belong to the voxel region");
         }
         getBoundaryNodes(surface.normal, surface.sign).push_back(id);
+        quad[i++] = id;
       }
+      quads.push_back(quad);
     }
   }
 
@@ -190,8 +193,7 @@ void Cubifier::build() {
   // 3. Build coordinate-wise Dirichlet constraints
   // ------------------------------------------------------------
 
-  Eigen::Matrix<bool, Eigen::Dynamic, 3> constrained =
-      Eigen::Matrix<bool, Eigen::Dynamic, 3>::Constant(n, 3, false);
+  constrained = Eigen::Matrix<bool, Eigen::Dynamic, 3>::Constant(n, 3, false);
 
   Eigen::MatrixXd boundaryValues = Eigen::MatrixXd::Zero(n, 3);
 
@@ -227,17 +229,6 @@ void Cubifier::build() {
         }
       }
     }
-  }
-
-  // Keep this only if constrainedFlag is used elsewhere.
-  // It now indicates whether a node has at least one
-  // constrained coordinate.
-  constrainedFlag.resize(n);
-
-  for (NodeId i = 0; i < n; ++i) {
-    // constrainedFlag[i] =
-    //     constrained(i, 0) || constrained(i, 1) || constrained(i, 2);
-    constrainedFlag[i] = constrained(i, 2);
   }
 
   // ------------------------------------------------------------
@@ -386,6 +377,8 @@ void Cubifier::build() {
     vertices[i] = mappedVertices.row(i).transpose();
   }
 }
+#include <vtkCellData.h>
+#include <vtkIntArray.h>
 
 void Cubifier::exportMesh(std::string filename) const {
   vtkNew<vtkPoints> points;
@@ -402,9 +395,14 @@ void Cubifier::exportMesh(std::string filename) const {
   vtkNew<vtkUnstructuredGrid> grid;
   grid->SetPoints(points);
 
-  // Add hexahedral cells.
+  // Create alignment cell data.
+  vtkNew<vtkIntArray> alignment;
+  alignment->SetName("alignment");
+  alignment->SetNumberOfComponents(1);
+
   vtkNew<vtkIdList> pointIds;
 
+  // Add hexahedral cells.
   for (const auto &hex : hexes) {
     pointIds->Reset();
 
@@ -413,28 +411,51 @@ void Cubifier::exportMesh(std::string filename) const {
     }
 
     grid->InsertNextCell(VTK_HEXAHEDRON, pointIds);
+
+    // All hexahedra have alignment -1.
+    alignment->InsertNextValue(-1);
   }
 
-  // Add constrainedFlag as point data.
-  if (constrainedFlag.size() != vertices.size()) {
-    throw std::runtime_error(
-        "constrainedFlag size does not match vertices size");
+  // Add quadrilateral cells.
+  for (const auto &quad : quads) {
+    pointIds->Reset();
+
+    for (const auto nodeId : quad) {
+      pointIds->InsertNextId(static_cast<vtkIdType>(nodeId));
+    }
+
+    grid->InsertNextCell(VTK_QUAD, pointIds);
+
+    // Determine quad alignment.
+    const auto &v0 = vertices[quad[0]];
+
+    int axis = -1;
+
+    bool sameX = true;
+    bool sameY = true;
+    bool sameZ = true;
+
+    for (const auto nodeId : quad) {
+      const auto &v = vertices[nodeId];
+
+      sameX &= (v.x() == v0.x());
+      sameY &= (v.y() == v0.y());
+      sameZ &= (v.z() == v0.z());
+    }
+
+    if (sameX) {
+      axis = 0;
+    } else if (sameY) {
+      axis = 1;
+    } else if (sameZ) {
+      axis = 2;
+    }
+
+    alignment->InsertNextValue(axis);
   }
 
-  vtkNew<vtkUnsignedCharArray> constrainedArray;
-  constrainedArray->SetName("constrainedFlag");
-  constrainedArray->SetNumberOfComponents(1);
-  constrainedArray->SetNumberOfTuples(vertices.size());
-
-  size_t nb = 0;
-  for (std::size_t i = 0; i < constrainedFlag.size(); ++i) {
-    if (constrainedFlag[i])
-      nb++;
-    constrainedArray->SetValue(static_cast<vtkIdType>(i),
-                               constrainedFlag[i] ? 1 : 0);
-  }
-
-  grid->GetPointData()->AddArray(constrainedArray);
+  // Attach alignment to cell data.
+  grid->GetCellData()->AddArray(alignment);
 
   // Write VTU file.
   vtkNew<vtkXMLUnstructuredGridWriter> writer;

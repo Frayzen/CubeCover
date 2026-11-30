@@ -59,6 +59,8 @@ int main(int argc, char *argv[]) {
     mesh.cut(d, mid);
   }
 
+  // mid.z() = 5;
+  // assert(mesh.cut(2, mid));
   mesh.cut(0, mesh.bounds() / 7);
   mesh.cut(0, (6 * mesh.bounds()) / 7);
   mesh.cut(2, mesh.bounds() / 4);
@@ -83,11 +85,11 @@ int main(int argc, char *argv[]) {
   SurfaceMesh surfaceMesh = generateSurface(mesh);
   primalRegions = surfaceMesh.buildPrimalRegions();
   size_t i = 0;
-  // for (PrimalRegion &pr : primalRegions) {
-  //   Cubifier cubifier(surfaceMesh, pr);
-  //   cubifier.exportMesh("cubifier" + std::to_string(i) + ".vtu");
-  //   i++;
-  // }
+  for (PrimalRegion &pr : primalRegions) {
+    Cubifier cubifier(surfaceMesh, pr);
+    cubifier.exportMesh("cubifier" + std::to_string(i) + ".vtu");
+    i++;
+  }
 
   surfaceMesh.exportMesh("surface.vtu", primalRegions);
 #endif

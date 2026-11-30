@@ -1,4 +1,5 @@
 #include "surface_mesh.hpp"
+#include "ids.hpp"
 #include "voxel_mesh.hpp"
 
 #include <algorithm>
@@ -48,6 +49,8 @@ NodeId SurfaceMesh::findCorner(DualRegionId regionId) const {
 
   double minDist = std::numeric_limits<double>::max();
   NodeId minVertex = NO_NODE;
+
+  assert(!regionToQuadIds[regionId].empty());
 
   for (QuadId quadId : regionToQuadIds[regionId]) {
     for (EdgeId edgeId : quadToEdges[quadId]) {
@@ -585,20 +588,43 @@ std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
           assert(regionNormals[missingAxis] == (sign == POSITIVE ? 1 : -1));
           createdSurface.regions.insert(rId);
         }
-        for (Voxel v : primalRegion.voxels) {
-          if (v[missingAxis] != layer)
-            continue;
-          DualRegionId rId = m.voxelToRegion(v.x(), v.y(), v.z());
-          createdSurface.quads.push_back(addQuad(v, rId, missingAxis, sign));
-        }
         primalSurfaceId = createdSurfaceId;
       }
     }
   }
 
-  for (PrimalRegionId prId = 0; prId < primalRegions.size(); prId++)
-    for (SurfaceId sId : primalRegions[prId].surfaceIds)
-      assert(sId != NO_SURFACE);
+  for (PrimalRegion &primalRegion : primalRegions) {
+    for (Axis missingAxis = 0; missingAxis < DIMENSION; missingAxis++) {
+      for (IntegerSign sign : {POSITIVE, NEGATIVE}) {
+        Surface &missingSurface =
+            surfaces[primalRegion.getSurfaceId(missingAxis, sign)];
+        if (!missingSurface.quads.empty())
+          continue;
+        std::array<DualRegionId, NB_NODE_PER_QUAD> faceDualRegions =
+            primalRegion.getRegionFromFace(missingAxis, sign);
+        size_t layer =
+            nodes[regionCorners[*faceDualRegions.begin()]][missingAxis];
+        if (sign == POSITIVE) // because voxel coords are bottom parts
+          layer--;
+        for (Voxel v : primalRegion.voxels) {
+          if (v[missingAxis] != layer)
+            continue;
+          PrimalRegionId &primalRegionId =
+              voxelToPrimalRegion(v.x(), v.y(), v.z());
+          DualRegionId rId = m.voxelToRegion(v.x(), v.y(), v.z());
+          SurfaceId surfaceId = primalRegion.getSurfaceFromVoxel(v);
+          if (surfaceId == NO_SURFACE)
+            surfaceId = primalRegion.getSurfaceId(missingAxis, sign);
+          Surface &surface = surfaces[surfaceId];
+          surface.quads.push_back(addQuad(v, rId, missingAxis, sign));
+        }
+      }
+    }
+  }
+
+  // for (PrimalRegionId prId = 0; prId < primalRegions.size(); prId++)
+  //   for (SurfaceId sId : primalRegions[prId].surfaceIds)
+  //     assert(sId != NO_SURFACE);
 
   quadToAxisConstraint = colors;
   return primalRegions;

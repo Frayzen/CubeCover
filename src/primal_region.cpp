@@ -1,4 +1,5 @@
 #include "primal_region.hpp"
+#include "ids.hpp"
 #include "voxel_mesh.hpp"
 
 #include <algorithm>
@@ -123,3 +124,21 @@ Voxel PrimalRegion::getRegionNormals(DualRegionId dualRegionId) const {
   }
   throw std::runtime_error("Dual region id not in the regions");
 };
+
+SurfaceId PrimalRegion::getSurfaceFromVoxel(const Voxel &v) {
+  for (Axis a = 0; a < DIMENSION; a++) {
+    bool aboveAll = true;
+    bool belowAll = true;
+    for (Voxel corner : corners) {
+      if (corner[a] <= v[a])
+        belowAll = false;
+      if (corner[a] >= v[a])
+        aboveAll = false;
+    }
+    if (aboveAll)
+      return getSurfaceId(a, POSITIVE);
+    if (belowAll)
+      return getSurfaceId(a, NEGATIVE);
+  }
+  return NO_SURFACE;
+}
