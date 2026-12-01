@@ -125,20 +125,76 @@ Voxel PrimalRegion::getRegionNormals(DualRegionId dualRegionId) const {
   throw std::runtime_error("Dual region id not in the regions");
 };
 
-SurfaceId PrimalRegion::getSurfaceFromVoxel(const Voxel &v) {
-  for (Axis a = 0; a < DIMENSION; a++) {
-    bool aboveAll = true;
-    bool belowAll = true;
-    for (Voxel corner : corners) {
-      if (corner[a] <= v[a])
-        belowAll = false;
-      if (corner[a] >= v[a])
-        aboveAll = false;
+SurfaceId PrimalRegion::getSurfaceFromPosition(const Vertex &v) {
+  struct Face {
+    int axis;
+    IntegerSign sign;
+    int corners[4];
+  };
+
+  static constexpr Face faces[] = {
+      // X-
+      {0, NEGATIVE, {0, 3, 7, 4}},
+
+      // X+
+      {0, POSITIVE, {1, 2, 6, 5}},
+
+      // Y-
+      {1, NEGATIVE, {0, 1, 5, 4}},
+
+      // Y+
+      {1, POSITIVE, {3, 2, 6, 7}},
+
+      // Z-
+      {2, NEGATIVE, {0, 1, 2, 3}},
+
+      // Z+
+      {2, POSITIVE, {4, 5, 6, 7}},
+  };
+
+  for (const auto &face : faces) {
+    const int axis = face.axis;
+    const int u = (axis + 1) % 3;
+    const int w = (axis + 2) % 3;
+
+    double minU = std::numeric_limits<double>::max();
+    double maxU = std::numeric_limits<double>::lowest();
+    double minW = std::numeric_limits<double>::max();
+    double maxW = std::numeric_limits<double>::lowest();
+
+    double minNormal = std::numeric_limits<double>::max();
+    double maxNormal = std::numeric_limits<double>::lowest();
+
+    for (const int index : face.corners) {
+      const auto &p = corners[index].cast<double>();
+
+      minU = std::min(minU, p[u]);
+      maxU = std::max(maxU, p[u]);
+
+      minW = std::min(minW, p[w]);
+      maxW = std::max(maxW, p[w]);
+
+      minNormal = std::min(minNormal, p[axis]);
+      maxNormal = std::max(maxNormal, p[axis]);
     }
-    if (aboveAll)
-      return getSurfaceId(a, POSITIVE);
-    if (belowAll)
-      return getSurfaceId(a, NEGATIVE);
+
+    // Check whether the point lies within the face bounds.
+    if (v[u] < minU || v[u] > maxU || v[w] < minW || v[w] > maxW) {
+      continue;
+    }
+
+    // Check whether the point is outside the region
+    // along the face normal.
+    if (face.sign == POSITIVE) {
+      if (v[axis] >= maxNormal) {
+        return getSurfaceId(static_cast<Axis>(axis), face.sign);
+      }
+    } else {
+      if (v[axis] <= minNormal) {
+        return getSurfaceId(static_cast<Axis>(axis), face.sign);
+      }
+    }
   }
+
   return NO_SURFACE;
 }

@@ -31,7 +31,7 @@ struct PrimalRegion {
   inline SurfaceId &getSurfaceId(Axis a, IntegerSign sign) {
     return surfaceIds[a * 2 + (sign == POSITIVE ? 1 : 0)];
   }
-  SurfaceId getSurfaceFromVoxel(const Voxel &v);
+  SurfaceId getSurfaceFromPosition(const Vertex &v);
   Voxel getRegionNormals(DualRegionId dualRegionId) const;
   std::array<DualRegionId, NB_NODE_PER_QUAD>
   getRegionFromFace(Axis a, IntegerSign sign) const;

@@ -283,6 +283,368 @@ std::set<DualRegionId> SurfaceMesh::getBox(const DualRegionId id,
   return dualRegionIds;
 }
 
+// std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
+//   quadToAxisConstraint.clear();
+//   findPaths();
+
+//   if (quadToEdges.size() != quads.size())
+//     throw std::runtime_error("SurfaceMesh: quadToEdges size mismatch.");
+
+//   if (edgeToQuads.size() != edges.size())
+//     throw std::runtime_error("SurfaceMesh: edgeToQuads size mismatch.");
+
+//   if (edgeToPaths.size() != edges.size())
+//     throw std::runtime_error("SurfaceMesh: edgeToPaths size mismatch.");
+
+//   std::vector<bool> visited(quads.size(), false);
+//   std::vector<Eigen::Vector2i> uv(quads.size());
+//   std::vector<Axis> colors(quads.size(), NO_AXIS);
+
+//   // add boundary surfaces
+//   for (QuadId seed = 0; seed < quads.size(); ++seed) {
+
+//     if (visited[seed])
+//       continue;
+
+//     // Axes of paths bordering this component.
+//     std::array<size_t, DIMENSION> encounteredAxis{};
+//     std::set<DualRegionId> encounteredRegions;
+
+//     std::vector<QuadId> surfaceQuads;
+//     std::queue<QuadId> queue;
+
+//     visited[seed] = true;
+//     queue.push(seed);
+//     DualRegionId seedRegionId = quadToRegion[seed];
+
+//     // ----------------------------------------------------
+//     // Flood fill
+//     // ----------------------------------------------------
+
+//     while (!queue.empty()) {
+
+//       const QuadId qId = queue.front();
+//       queue.pop();
+
+//       encounteredRegions.insert(quadToRegion[qId]);
+
+//       surfaceQuads.push_back(qId);
+
+//       // Inspect the four edges of the current quad.
+//       for (EdgeId eId : quadToEdges[qId]) {
+
+//         if (eId >= edges.size())
+//           throw std::runtime_error("SurfaceMesh: invalid quad edge index.");
+
+//         // ------------------------------------------------
+//         // Path edge: record its normal and do not cross.
+//         // ------------------------------------------------
+
+//         if (!edgeToPaths[eId].empty()) {
+
+//           for (PathId pId : edgeToPaths[eId]) {
+//             if (pId >= paths.size())
+//               throw std::runtime_error("SurfaceMesh: invalid path index.");
+
+//             if (paths[pId].regions[0] != seedRegionId &&
+//                 paths[pId].regions[1] != seedRegionId)
+//               continue;
+
+//             const Axis a = paths[pId].normal;
+//             const std::size_t axis = static_cast<std::size_t>(a);
+
+//             if (axis >= DIMENSION)
+//               throw std::runtime_error("SurfaceMesh: invalid path normal.");
+
+//             encounteredAxis[axis]++;
+//           }
+
+//           continue;
+//         }
+
+//         // ------------------------------------------------
+//         // Non-path edge: visit adjacent quads.
+//         // ------------------------------------------------
+
+//         for (QuadId neighbor : edgeToQuads[eId]) {
+
+//           if (neighbor >= quads.size())
+//             throw std::runtime_error(
+//                 "SurfaceMesh: invalid adjacent quad index.");
+//           if (visited[neighbor])
+//             continue;
+
+//           visited[neighbor] = true;
+
+//           queue.push(neighbor);
+//         }
+//       }
+//     }
+
+//     assert(encounteredRegions.size() == 4);
+
+//     // ----------------------------------------------------
+//     // Find the missing axis
+//     // ----------------------------------------------------
+
+//     // TODO improve this heuristic
+//     Axis missingAxis = NO_AXIS;
+//     size_t minimumCounts = std::numeric_limits<size_t>::max();
+
+//     for (Axis a = 0; a < DIMENSION; ++a) {
+//       if (encounteredAxis[a] >= minimumCounts)
+//         continue;
+//       minimumCounts = encounteredAxis[a];
+//       missingAxis = a;
+//     }
+
+//     // ----------------------------------------------------
+//     // Assign the missing axis to every quad in the component
+//     // ----------------------------------------------------
+
+//     int normalSignSum = 0;
+//     for (QuadId qId : surfaceQuads) {
+//       colors[qId] = missingAxis;
+//       if (quadToNormal[qId] == missingAxis)
+//         normalSignSum += quadToNormalSign[qId] == POSITIVE ? 1 : -1;
+//     }
+//     SurfaceId surfaceId = surfaces.size();
+//     IntegerSign averageSign = normalSignSum < 0 ? NEGATIVE : POSITIVE;
+//     surfaces.push_back({
+//         .quads = surfaceQuads,
+//         .normal = missingAxis,
+//         .sign = averageSign,
+//         .regions = encounteredRegions,
+//     });
+//   }
+
+//   // create primal regions
+
+//   std::vector<PrimalRegion> primalRegions;
+//   for (const DualRegion &region : m.regions) {
+//     bool missingChild = false;
+//     std::set<DualRegionId> dualRegionIds = getBox(region.id, missingChild);
+//     if (missingChild)
+//       continue;
+
+//     Voxel parametricOffset = Voxel::Zero();
+//     for (Axis a = 0; a < DIMENSION; a++) {
+//       DualRegionId cur = region.id;
+//       size_t coord = 0;
+//       while (!m.regions[cur].children[a].empty()) {
+//         assert(m.regions[cur].children[a].size() == 1);
+//         cur = m.regions[cur].children[a][0].regionId;
+//         coord++;
+//       }
+//       parametricOffset[a] = coord;
+//     }
+//     assert(dualRegionIds.size() == 8);
+//     PrimalRegion &primalRegion = primalRegions.emplace_back();
+//     primalRegion.parametricOffset = parametricOffset;
+//     size_t i = 0;
+//     for (DualRegionId id : dualRegionIds) {
+//       primalRegion.dualRegions[i] = id;
+//       primalRegion.corners[i] = nodes[regionCorners[id]];
+//       i++;
+//     }
+//     for (SurfaceId surfaceId = 0; surfaceId < surfaces.size(); surfaceId++) {
+//       Surface &surface = surfaces[surfaceId];
+//       if (!surface.allRegionsInSet(dualRegionIds))
+//         continue;
+//       SurfaceId &primalSurfaceId =
+//           primalRegion.getSurfaceId(surface.normal, surface.sign);
+//       assert(primalSurfaceId == NO_SURFACE);
+//       primalSurfaceId = surfaceId;
+//     }
+//     primalRegion.reorderDualRegionsToVTK(m);
+//   }
+
+//   // FLOOD ALGORITHM'S
+//   auto dim = m.voxels.dimensions();
+//   Eigen::Tensor<PrimalRegionId, DIMENSION> voxelToPrimalRegion(dim[0],
+//   dim[1],
+//                                                                dim[2]);
+//   voxelToPrimalRegion.setConstant(NO_PRIMAL_REGION);
+
+//   // fill the boundary surfaces
+//   for (PrimalRegionId prId = 0; prId < primalRegions.size(); prId++) {
+//     for (SurfaceId sId : primalRegions[prId].surfaceIds) {
+//       if (sId == NO_SURFACE)
+//         continue;
+//       Surface &surface = surfaces[sId];
+//       for (QuadId qId : surface.quads) {
+//         Voxel v = nodes[quads[qId][0]];
+//         if (quadToNormalSign[qId] == POSITIVE)
+//           v[quadToNormal[qId]]--;
+//         assert(v.x() >= 0 && v.y() >= 0 && v.z() >= 0);
+//         assert(v.x() < dim[0] && v.y() < dim[1] && v.z() < dim[2]);
+//         if (voxelToPrimalRegion(v.x(), v.y(), v.z()) != NO_PRIMAL_REGION)
+//           continue;
+//         voxelToPrimalRegion(v.x(), v.y(), v.z()) = prId;
+//         primalRegions[prId].voxels.push_back(v);
+//       }
+//     }
+//   }
+//   // fill missing internal surfaces
+//   size_t primalRegionId = 0;
+//   for (PrimalRegion &primalRegion : primalRegions) {
+//     for (Axis missingAxis = 0; missingAxis < DIMENSION; missingAxis++) {
+//       for (IntegerSign sign : {POSITIVE, NEGATIVE}) {
+//         SurfaceId &primalSurfaceId =
+//             primalRegion.getSurfaceId(missingAxis, sign);
+//         if (primalSurfaceId != NO_SURFACE)
+//           continue;
+//         std::array<DualRegionId, NB_NODE_PER_QUAD> faceDualRegions =
+//             primalRegion.getRegionFromFace(missingAxis, sign);
+
+//         size_t layer =
+//             nodes[regionCorners[*faceDualRegions.begin()]][missingAxis];
+//         for (DualRegionId rId : faceDualRegions)
+//           assert(nodes[regionCorners[rId]][missingAxis] == layer);
+//         if (sign == POSITIVE) // because voxel coords are bottom parts
+//           layer--;
+//         DualRegionId minRegion = faceDualRegions[0];
+//         DualRegionId maxRegion = faceDualRegions[2];
+//         Voxel min = nodes[regionCorners[minRegion]];
+//         Voxel max = nodes[regionCorners[maxRegion]];
+//         // Decide on which side of the face we are iterating depending on the
+//         // normal
+//         if (sign == POSITIVE)
+//           min[missingAxis]--;
+//         else
+//           max[missingAxis]++;
+//         for (size_t i = min.x(); i < max.x(); i++) {
+//           for (size_t j = min.y(); j < max.y(); j++) {
+//             for (size_t k = min.z(); k < max.z(); k++) {
+//               if (voxelToPrimalRegion(i, j, k) != NO_PRIMAL_REGION)
+//                 continue;
+//               voxelToPrimalRegion(i, j, k) = primalRegionId;
+//               primalRegion.voxels.push_back(Voxel(i, j, k));
+//             }
+//           }
+//         }
+//       }
+//     }
+//     primalRegionId++;
+//   }
+
+//   // Initialize the flooding queue with all boundary voxels.
+//   std::queue<Voxel> queue;
+
+//   for (PrimalRegionId prId = 0; prId < primalRegions.size(); prId++) {
+//     for (const Voxel &v : primalRegions[prId].voxels) {
+//       queue.push(v);
+//     }
+//   }
+
+//   // Flood the remaining voxels.
+//   while (!queue.empty()) {
+//     Voxel v = queue.front();
+//     queue.pop();
+
+//     PrimalRegionId prId = voxelToPrimalRegion(v.x(), v.y(), v.z());
+//     primalRegions[prId].startVoxel =
+//     primalRegions[prId].startVoxel.cwiseMin(v); primalRegions[prId].endVoxel
+//     = primalRegions[prId].endVoxel.cwiseMax(v);
+
+//     assert(prId != NO_PRIMAL_REGION);
+
+//     for (const Voxel &neighbor : m.getNeighbours(v)) {
+//       if (voxelToPrimalRegion(neighbor.x(), neighbor.y(), neighbor.z()) !=
+//           NO_PRIMAL_REGION) {
+//         continue;
+//       }
+
+//       // Count voxels belonging to the same primal region,
+//       // including the current voxel.
+//       int count = 1;
+
+//       for (const Voxel &n : m.getNeighbours(neighbor)) {
+//         if (voxelToPrimalRegion(n.x(), n.y(), n.z()) == prId) {
+//           count++;
+//         }
+//       }
+
+//       if (count >= 3) {
+//         voxelToPrimalRegion(neighbor.x(), neighbor.y(), neighbor.z()) = prId;
+//         primalRegions[prId].voxels.push_back(neighbor);
+//         queue.push(neighbor);
+//       }
+//     }
+//   }
+
+//   size_t amountColoredVoxel = 0;
+//   for (PrimalRegion &pr : primalRegions) {
+//     pr.endVoxel += Voxel::Ones();
+//     amountColoredVoxel += pr.voxels.size();
+//   }
+//   assert(amountColoredVoxel == m.nbVoxel);
+
+//   // create inside surfaces
+//   for (PrimalRegion &primalRegion : primalRegions) {
+//     for (Axis missingAxis = 0; missingAxis < DIMENSION; missingAxis++) {
+//       for (IntegerSign sign : {POSITIVE, NEGATIVE}) {
+//         SurfaceId &primalSurfaceId =
+//             primalRegion.getSurfaceId(missingAxis, sign);
+//         if (primalSurfaceId != NO_SURFACE)
+//           continue;
+//         std::array<DualRegionId, NB_NODE_PER_QUAD> faceDualRegions =
+//             primalRegion.getRegionFromFace(missingAxis, sign);
+//         size_t layer =
+//             nodes[regionCorners[*faceDualRegions.begin()]][missingAxis];
+//         if (sign == POSITIVE) // because voxel coords are bottom parts
+//           layer--;
+//         SurfaceId createdSurfaceId = surfaces.size();
+//         Surface &createdSurface = surfaces.emplace_back();
+//         createdSurface.sign = sign;
+//         createdSurface.normal = missingAxis;
+//         for (DualRegionId rId : faceDualRegions) {
+//           Voxel regionNormals = primalRegion.getRegionNormals(rId);
+//           assert(regionNormals[missingAxis] == (sign == POSITIVE ? 1 : -1));
+//           createdSurface.regions.insert(rId);
+//         }
+//         primalSurfaceId = createdSurfaceId;
+//       }
+//     }
+//   }
+
+//   for (PrimalRegion &primalRegion : primalRegions) {
+//     for (Axis missingAxis = 0; missingAxis < DIMENSION; missingAxis++) {
+//       for (IntegerSign sign : {POSITIVE, NEGATIVE}) {
+//         Surface &missingSurface =
+//             surfaces[primalRegion.getSurfaceId(missingAxis, sign)];
+//         if (!missingSurface.quads.empty())
+//           continue;
+//         std::array<DualRegionId, NB_NODE_PER_QUAD> faceDualRegions =
+//             primalRegion.getRegionFromFace(missingAxis, sign);
+//         size_t layer =
+//             nodes[regionCorners[*faceDualRegions.begin()]][missingAxis];
+//         if (sign == POSITIVE) // because voxel coords are bottom parts
+//           layer--;
+//         for (Voxel v : primalRegion.voxels) {
+//           if (v[missingAxis] != layer)
+//             continue;
+//           PrimalRegionId &primalRegionId =
+//               voxelToPrimalRegion(v.x(), v.y(), v.z());
+//           DualRegionId rId = m.voxelToRegion(v.x(), v.y(), v.z());
+//           SurfaceId surfaceId = primalRegion.getSurfaceFromVoxel(v);
+//           if (surfaceId == NO_SURFACE)
+//             surfaceId = primalRegion.getSurfaceId(missingAxis, sign);
+//           Surface &surface = surfaces[surfaceId];
+//           surface.quads.push_back(addQuad(v, rId, missingAxis, sign));
+//         }
+//       }
+//     }
+//   }
+
+//   for (PrimalRegionId prId = 0; prId < primalRegions.size(); prId++)
+//     for (SurfaceId sId : primalRegions[prId].surfaceIds)
+//       assert(sId != NO_SURFACE);
+
+//   quadToAxisConstraint = colors;
+//   return primalRegions;
+// }
+
 std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
   quadToAxisConstraint.clear();
   findPaths();
@@ -296,17 +658,20 @@ std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
   if (edgeToPaths.size() != edges.size())
     throw std::runtime_error("SurfaceMesh: edgeToPaths size mismatch.");
 
+  // ==========================================================
+  // 1. FLOOD FILL SURFACES
+  // ==========================================================
+
   std::vector<bool> visited(quads.size(), false);
-  std::vector<Eigen::Vector2i> uv(quads.size());
   std::vector<Axis> colors(quads.size(), NO_AXIS);
 
-  // add boundary surfaces
+  surfaces.clear();
+
   for (QuadId seed = 0; seed < quads.size(); ++seed) {
 
     if (visited[seed])
       continue;
 
-    // Axes of paths bordering this component.
     std::array<size_t, DIMENSION> encounteredAxis{};
     std::set<DualRegionId> encounteredRegions;
 
@@ -315,11 +680,8 @@ std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
 
     visited[seed] = true;
     queue.push(seed);
-    DualRegionId seedRegionId = quadToRegion[seed];
 
-    // ----------------------------------------------------
-    // Flood fill
-    // ----------------------------------------------------
+    DualRegionId seedRegionId = quadToRegion[seed];
 
     while (!queue.empty()) {
 
@@ -327,22 +689,18 @@ std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
       queue.pop();
 
       encounteredRegions.insert(quadToRegion[qId]);
-
       surfaceQuads.push_back(qId);
 
-      // Inspect the four edges of the current quad.
       for (EdgeId eId : quadToEdges[qId]) {
 
         if (eId >= edges.size())
           throw std::runtime_error("SurfaceMesh: invalid quad edge index.");
 
-        // ------------------------------------------------
         // Path edge: record its normal and do not cross.
-        // ------------------------------------------------
-
         if (!edgeToPaths[eId].empty()) {
 
           for (PathId pId : edgeToPaths[eId]) {
+
             if (pId >= paths.size())
               throw std::runtime_error("SurfaceMesh: invalid path index.");
 
@@ -351,7 +709,7 @@ std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
               continue;
 
             const Axis a = paths[pId].normal;
-            const std::size_t axis = static_cast<std::size_t>(a);
+            const size_t axis = static_cast<size_t>(a);
 
             if (axis >= DIMENSION)
               throw std::runtime_error("SurfaceMesh: invalid path normal.");
@@ -362,20 +720,17 @@ std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
           continue;
         }
 
-        // ------------------------------------------------
         // Non-path edge: visit adjacent quads.
-        // ------------------------------------------------
-
         for (QuadId neighbor : edgeToQuads[eId]) {
 
           if (neighbor >= quads.size())
             throw std::runtime_error(
                 "SurfaceMesh: invalid adjacent quad index.");
+
           if (visited[neighbor])
             continue;
 
           visited[neighbor] = true;
-
           queue.push(neighbor);
         }
       }
@@ -383,52 +738,51 @@ std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
 
     assert(encounteredRegions.size() == 4);
 
-    // ----------------------------------------------------
-    // Find the missing axis
-    // ----------------------------------------------------
-
-    // TODO improve this heuristic
+    // Determine the missing axis.
     Axis missingAxis = NO_AXIS;
     size_t minimumCounts = std::numeric_limits<size_t>::max();
 
     for (Axis a = 0; a < DIMENSION; ++a) {
       if (encounteredAxis[a] >= minimumCounts)
         continue;
+
       minimumCounts = encounteredAxis[a];
       missingAxis = a;
     }
 
-    // ----------------------------------------------------
-    // Assign the missing axis to every quad in the component
-    // ----------------------------------------------------
-
+    // Determine the average normal sign.
     int normalSignSum = 0;
+
     for (QuadId qId : surfaceQuads) {
       colors[qId] = missingAxis;
+
       if (quadToNormal[qId] == missingAxis)
         normalSignSum += quadToNormalSign[qId] == POSITIVE ? 1 : -1;
     }
-    SurfaceId surfaceId = surfaces.size();
+
     IntegerSign averageSign = normalSignSum < 0 ? NEGATIVE : POSITIVE;
+
     surfaces.push_back({
-        .quads = surfaceQuads,
+        .quads = std::move(surfaceQuads),
         .normal = missingAxis,
         .sign = averageSign,
-        .regions = encounteredRegions,
+        .regions = std::move(encounteredRegions),
     });
   }
 
-  // create primal regions
+  // ==========================================================
+  // 2. CREATE PRIMAL REGIONS
+  // ==========================================================
 
   std::vector<PrimalRegion> primalRegions;
+
   for (const DualRegion &region : m.regions) {
     bool missingChild = false;
     std::set<DualRegionId> dualRegionIds = getBox(region.id, missingChild);
     if (missingChild)
       continue;
-
     Voxel parametricOffset = Voxel::Zero();
-    for (Axis a = 0; a < DIMENSION; a++) {
+    for (Axis a = 0; a < DIMENSION; ++a) {
       DualRegionId cur = region.id;
       size_t coord = 0;
       while (!m.regions[cur].children[a].empty()) {
@@ -438,207 +792,216 @@ std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
       }
       parametricOffset[a] = coord;
     }
+
     assert(dualRegionIds.size() == 8);
+
     PrimalRegion &primalRegion = primalRegions.emplace_back();
+
     primalRegion.parametricOffset = parametricOffset;
+
     size_t i = 0;
+
     for (DualRegionId id : dualRegionIds) {
       primalRegion.dualRegions[i] = id;
       primalRegion.corners[i] = nodes[regionCorners[id]];
       i++;
     }
-    for (SurfaceId surfaceId = 0; surfaceId < surfaces.size(); surfaceId++) {
-      Surface &surface = surfaces[surfaceId];
+
+    // Associate already existing surfaces with this primal region.
+    for (SurfaceId surfaceId = 0; surfaceId < surfaces.size(); ++surfaceId) {
+
+      const Surface &surface = surfaces[surfaceId];
+
       if (!surface.allRegionsInSet(dualRegionIds))
         continue;
+
       SurfaceId &primalSurfaceId =
           primalRegion.getSurfaceId(surface.normal, surface.sign);
+
       assert(primalSurfaceId == NO_SURFACE);
       primalSurfaceId = surfaceId;
     }
+
     primalRegion.reorderDualRegionsToVTK(m);
   }
 
-  // FLOOD ALGORITHM'S
-  auto dim = m.voxels.dimensions();
+  // ==========================================================
+  // 3. FLOOD FILL VOXELS
+  // ==========================================================
+
+  const auto dim = m.voxels.dimensions();
+
   Eigen::Tensor<PrimalRegionId, DIMENSION> voxelToPrimalRegion(dim[0], dim[1],
                                                                dim[2]);
+
   voxelToPrimalRegion.setConstant(NO_PRIMAL_REGION);
 
-  // fill the boundary surfaces
-  for (PrimalRegionId prId = 0; prId < primalRegions.size(); prId++) {
+  // Initialize primal regions from their existing boundary surfaces.
+  for (PrimalRegionId prId = 0; prId < primalRegions.size(); ++prId) {
+
     for (SurfaceId sId : primalRegions[prId].surfaceIds) {
+
       if (sId == NO_SURFACE)
         continue;
-      Surface &surface = surfaces[sId];
+
+      const Surface &surface = surfaces[sId];
+
       for (QuadId qId : surface.quads) {
+
         Voxel v = nodes[quads[qId][0]];
+
         if (quadToNormalSign[qId] == POSITIVE)
           v[quadToNormal[qId]]--;
+
         assert(v.x() >= 0 && v.y() >= 0 && v.z() >= 0);
         assert(v.x() < dim[0] && v.y() < dim[1] && v.z() < dim[2]);
+
         if (voxelToPrimalRegion(v.x(), v.y(), v.z()) != NO_PRIMAL_REGION)
           continue;
+
         voxelToPrimalRegion(v.x(), v.y(), v.z()) = prId;
         primalRegions[prId].voxels.push_back(v);
       }
     }
   }
-  // fill missing internal surfaces
-  size_t primalRegionId = 0;
-  for (PrimalRegion &primalRegion : primalRegions) {
-    for (Axis missingAxis = 0; missingAxis < DIMENSION; missingAxis++) {
-      for (IntegerSign sign : {POSITIVE, NEGATIVE}) {
-        SurfaceId &primalSurfaceId =
-            primalRegion.getSurfaceId(missingAxis, sign);
-        if (primalSurfaceId != NO_SURFACE)
-          continue;
-        std::array<DualRegionId, NB_NODE_PER_QUAD> faceDualRegions =
-            primalRegion.getRegionFromFace(missingAxis, sign);
-
-        size_t layer =
-            nodes[regionCorners[*faceDualRegions.begin()]][missingAxis];
-        for (DualRegionId rId : faceDualRegions)
-          assert(nodes[regionCorners[rId]][missingAxis] == layer);
-        if (sign == POSITIVE) // because voxel coords are bottom parts
-          layer--;
-        DualRegionId minRegion = faceDualRegions[0];
-        DualRegionId maxRegion = faceDualRegions[2];
-        Voxel min = nodes[regionCorners[minRegion]];
-        Voxel max = nodes[regionCorners[maxRegion]];
-        // Decide on which side of the face we are iterating depending on the
-        // normal
-        if (sign == POSITIVE)
-          min[missingAxis]--;
-        else
-          max[missingAxis]++;
-        for (size_t i = min.x(); i < max.x(); i++) {
-          for (size_t j = min.y(); j < max.y(); j++) {
-            for (size_t k = min.z(); k < max.z(); k++) {
-              if (voxelToPrimalRegion(i, j, k) != NO_PRIMAL_REGION)
-                continue;
-              voxelToPrimalRegion(i, j, k) = primalRegionId;
-              primalRegion.voxels.push_back(Voxel(i, j, k));
-            }
-          }
-        }
-      }
-    }
-    primalRegionId++;
-  }
 
   // Initialize the flooding queue with all boundary voxels.
   std::queue<Voxel> queue;
 
-  for (PrimalRegionId prId = 0; prId < primalRegions.size(); prId++) {
-    for (const Voxel &v : primalRegions[prId].voxels) {
+  for (PrimalRegionId prId = 0; prId < primalRegions.size(); ++prId) {
+
+    for (const Voxel &v : primalRegions[prId].voxels)
       queue.push(v);
-    }
   }
 
   // Flood the remaining voxels.
   while (!queue.empty()) {
+
     Voxel v = queue.front();
     queue.pop();
 
     PrimalRegionId prId = voxelToPrimalRegion(v.x(), v.y(), v.z());
-    primalRegions[prId].startVoxel = primalRegions[prId].startVoxel.cwiseMin(v);
-    primalRegions[prId].endVoxel = primalRegions[prId].endVoxel.cwiseMax(v);
 
     assert(prId != NO_PRIMAL_REGION);
 
+    primalRegions[prId].startVoxel = primalRegions[prId].startVoxel.cwiseMin(v);
+
+    primalRegions[prId].endVoxel = primalRegions[prId].endVoxel.cwiseMax(v);
+
     for (const Voxel &neighbor : m.getNeighbours(v)) {
+
       if (voxelToPrimalRegion(neighbor.x(), neighbor.y(), neighbor.z()) !=
-          NO_PRIMAL_REGION) {
+          NO_PRIMAL_REGION)
         continue;
-      }
 
       // Count voxels belonging to the same primal region,
       // including the current voxel.
       int count = 1;
 
       for (const Voxel &n : m.getNeighbours(neighbor)) {
-        if (voxelToPrimalRegion(n.x(), n.y(), n.z()) == prId) {
+        if (voxelToPrimalRegion(n.x(), n.y(), n.z()) == prId)
           count++;
-        }
       }
 
       if (count >= 3) {
+
         voxelToPrimalRegion(neighbor.x(), neighbor.y(), neighbor.z()) = prId;
+
         primalRegions[prId].voxels.push_back(neighbor);
         queue.push(neighbor);
       }
     }
   }
 
+  // Finalize voxel bounding boxes and check coverage.
   size_t amountColoredVoxel = 0;
+
   for (PrimalRegion &pr : primalRegions) {
     pr.endVoxel += Voxel::Ones();
     amountColoredVoxel += pr.voxels.size();
   }
+
   assert(amountColoredVoxel == m.nbVoxel);
 
-  // create inside surfaces
+  // ==========================================================
+  // 4. CREATE THE SIX SURFACES OF EACH PRIMAL REGION
+  // ==========================================================
+
   for (PrimalRegion &primalRegion : primalRegions) {
-    for (Axis missingAxis = 0; missingAxis < DIMENSION; missingAxis++) {
+
+    for (Axis axis = 0; axis < DIMENSION; ++axis) {
+
       for (IntegerSign sign : {POSITIVE, NEGATIVE}) {
-        SurfaceId &primalSurfaceId =
-            primalRegion.getSurfaceId(missingAxis, sign);
+
+        SurfaceId &primalSurfaceId = primalRegion.getSurfaceId(axis, sign);
+
+        // A surface may already have been found during
+        // the initial surface flood fill.
         if (primalSurfaceId != NO_SURFACE)
           continue;
+
         std::array<DualRegionId, NB_NODE_PER_QUAD> faceDualRegions =
-            primalRegion.getRegionFromFace(missingAxis, sign);
-        size_t layer =
-            nodes[regionCorners[*faceDualRegions.begin()]][missingAxis];
-        if (sign == POSITIVE) // because voxel coords are bottom parts
-          layer--;
+            primalRegion.getRegionFromFace(axis, sign);
+
         SurfaceId createdSurfaceId = surfaces.size();
-        Surface &createdSurface = surfaces.emplace_back();
-        createdSurface.sign = sign;
-        createdSurface.normal = missingAxis;
+
+        Surface &surface = surfaces.emplace_back();
+
+        surface.normal = axis;
+        surface.sign = sign;
+
         for (DualRegionId rId : faceDualRegions) {
+
           Voxel regionNormals = primalRegion.getRegionNormals(rId);
-          assert(regionNormals[missingAxis] == (sign == POSITIVE ? 1 : -1));
-          createdSurface.regions.insert(rId);
+
+          assert(regionNormals[axis] == (sign == POSITIVE ? 1 : -1));
+
+          surface.regions.insert(rId);
         }
+
         primalSurfaceId = createdSurfaceId;
       }
     }
   }
 
-  for (PrimalRegion &primalRegion : primalRegions) {
-    for (Axis missingAxis = 0; missingAxis < DIMENSION; missingAxis++) {
-      for (IntegerSign sign : {POSITIVE, NEGATIVE}) {
-        Surface &missingSurface =
-            surfaces[primalRegion.getSurfaceId(missingAxis, sign)];
-        if (!missingSurface.quads.empty())
+  // ==========================================================
+  // 5. ATTRIBUTE VOXELS TO SURFACES
+  // ==========================================================
+
+  for (PrimalRegionId primalRegionId = 0; primalRegionId < primalRegions.size();
+       primalRegionId++) {
+    PrimalRegion &primalRegion = primalRegions[primalRegionId];
+    for (Voxel &v : primalRegion.voxels) {
+      auto neighbours = m.getNeighbours(v);
+      for (auto &n : neighbours) {
+        if (voxelToPrimalRegion(n.x(), n.y(), n.z()) == primalRegionId)
           continue;
-        std::array<DualRegionId, NB_NODE_PER_QUAD> faceDualRegions =
-            primalRegion.getRegionFromFace(missingAxis, sign);
-        size_t layer =
-            nodes[regionCorners[*faceDualRegions.begin()]][missingAxis];
-        if (sign == POSITIVE) // because voxel coords are bottom parts
-          layer--;
-        for (Voxel v : primalRegion.voxels) {
-          if (v[missingAxis] != layer)
-            continue;
-          PrimalRegionId &primalRegionId =
-              voxelToPrimalRegion(v.x(), v.y(), v.z());
-          DualRegionId rId = m.voxelToRegion(v.x(), v.y(), v.z());
-          SurfaceId surfaceId = primalRegion.getSurfaceFromVoxel(v);
-          if (surfaceId == NO_SURFACE)
-            surfaceId = primalRegion.getSurfaceId(missingAxis, sign);
-          Surface &surface = surfaces[surfaceId];
-          surface.quads.push_back(addQuad(v, rId, missingAxis, sign));
-        }
+        Voxel dir = n - v;
+        Axis axis = 0;
+        for (Axis a = 1; a < DIMENSION; a++)
+          if (std::abs(dir[a]) > std::abs(dir[axis]))
+            axis = a;
+        IntegerSign sign = dir[axis] < 0 ? NEGATIVE : POSITIVE;
+
+        Vertex testVertex = n.cast<double>() + Vertex(0.5, 0.5, 0.5);
+        testVertex += v.cast<double>() + Vertex(0.5, 0.5, 0.5);
+        testVertex /= 2.0;
+        SurfaceId surfaceId = primalRegion.getSurfaceFromPosition(testVertex);
+        assert(surfaceId != NO_SURFACE);
+        Surface &surface = surfaces[surfaceId];
+        DualRegionId rId = m.voxelToRegion(v.x(), v.y(), v.z());
+        surface.quads.push_back(addQuad(v, rId, axis, sign));
       }
     }
   }
 
-  for (PrimalRegionId prId = 0; prId < primalRegions.size(); prId++)
-    for (SurfaceId sId : primalRegions[prId].surfaceIds)
+  // Validate that every primal region has six surfaces.
+  for (const PrimalRegion &primalRegion : primalRegions) {
+    for (SurfaceId sId : primalRegion.surfaceIds)
       assert(sId != NO_SURFACE);
+  }
 
   quadToAxisConstraint = colors;
+
   return primalRegions;
 }
