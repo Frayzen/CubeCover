@@ -8,6 +8,7 @@ class VoxelMesh;
 struct PrimalRegion {
   std::array<SurfaceId, NB_FACE_PER_HEX> surfaceIds;
   std::vector<Voxel> voxels;
+  Voxel parametricOffset = Voxel::Zero();
   Voxel startVoxel = Voxel(MAX_SLICE, MAX_SLICE, MAX_SLICE);
   Voxel endVoxel = Voxel(0, 0, 0);
   /* VTK-LIKE ORDERING

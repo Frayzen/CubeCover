@@ -387,7 +387,7 @@ void Cubifier::exportMesh(std::string filename) const {
 
   // Add vertices.
   for (std::size_t i = 0; i < vertices.size(); ++i) {
-    const auto &v = vertices[i];
+    const auto &v = vertices[i] + region.parametricOffset.cast<double>();
     points->SetPoint(i, v.x(), v.y(), v.z());
   }
 

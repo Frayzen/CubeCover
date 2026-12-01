@@ -214,10 +214,6 @@ void SurfaceMesh::exportMesh(
     throw std::runtime_error("SurfaceMesh: regionCorners size mismatch.");
   }
 
-  if (paths.size() == 0 && !m.regions.empty()) {
-    // Empty paths are allowed.
-  }
-
   // Map each boundary quad to its primal region and surface.
   std::vector<int> quadToPrimalRegionId(quads.size(), -1);
   std::vector<int> quadToSurfaceId(quads.size(), -1);

@@ -426,8 +426,21 @@ std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
     std::set<DualRegionId> dualRegionIds = getBox(region.id, missingChild);
     if (missingChild)
       continue;
+
+    Voxel parametricOffset = Voxel::Zero();
+    for (Axis a = 0; a < DIMENSION; a++) {
+      DualRegionId cur = region.id;
+      size_t coord = 0;
+      while (!m.regions[cur].children[a].empty()) {
+        assert(m.regions[cur].children[a].size() == 1);
+        cur = m.regions[cur].children[a][0].regionId;
+        coord++;
+      }
+      parametricOffset[a] = coord;
+    }
     assert(dualRegionIds.size() == 8);
     PrimalRegion &primalRegion = primalRegions.emplace_back();
+    primalRegion.parametricOffset = parametricOffset;
     size_t i = 0;
     for (DualRegionId id : dualRegionIds) {
       primalRegion.dualRegions[i] = id;
@@ -622,9 +635,9 @@ std::vector<PrimalRegion> SurfaceMesh::buildPrimalRegions() {
     }
   }
 
-  // for (PrimalRegionId prId = 0; prId < primalRegions.size(); prId++)
-  //   for (SurfaceId sId : primalRegions[prId].surfaceIds)
-  //     assert(sId != NO_SURFACE);
+  for (PrimalRegionId prId = 0; prId < primalRegions.size(); prId++)
+    for (SurfaceId sId : primalRegions[prId].surfaceIds)
+      assert(sId != NO_SURFACE);
 
   quadToAxisConstraint = colors;
   return primalRegions;
