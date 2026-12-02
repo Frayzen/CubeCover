@@ -1,7 +1,6 @@
 #include "cubifier.hpp"
 #include "constants.hpp"
 #include "ids.hpp"
-#include "shape_functions.hpp"
 #include "signed_axis.hpp"
 #include <Eigen/Core>
 #include <Eigen/Sparse>
@@ -93,8 +92,10 @@ ElementMatrix Cubifier::computeHexaStiffness(const std::array<Vertex, 8> &X) {
 }
 
 void Cubifier::build() {
+
   vertices.clear();
   hexes.clear();
+  quads.clear();
 
   const auto start = region.startVoxel;
   const auto diff = region.endVoxel - start;
@@ -133,8 +134,6 @@ void Cubifier::build() {
 
         id = static_cast<NodeId>(vertices.size());
 
-        // Keep original physical coordinates.
-        // Do not normalize them here.
         vertices.push_back(Vertex(static_cast<double>(pos.x()),
                                   static_cast<double>(pos.y()),
                                   static_cast<double>(pos.z())));
@@ -149,85 +148,138 @@ void Cubifier::build() {
   const NodeId n = static_cast<NodeId>(vertices.size());
 
   if (n == 0) {
-    std::runtime_error("No vertices were generated");
+    throw std::runtime_error("No vertices were generated");
   }
 
   // ------------------------------------------------------------
-  // 2. Collect boundary nodes
-  // ------------------------------------------------------------
-
-  std::array<std::array<std::vector<NodeId>, 2>, 3> boundaryNodes;
-
-  auto getBoundaryNodes = [&](Axis a,
-                              IntegerSign sign) -> std::vector<NodeId> & {
-    const int axis = static_cast<int>(a);
-    const int side = (sign == POSITIVE) ? 0 : 1;
-
-    return boundaryNodes[axis][side];
-  };
-
-  // ------------------------------------------------------------
-  // 2. Boundary nodes identified by the surface mesh
-  // ------------------------------------------------------------
-
-  for (auto &sId : region.surfaceIds) {
-    const Surface &surface = surfaceMesh.surfaces[sId];
-    for (QuadId quadId : surface.quads) {
-      std::array<NodeId, NB_NODE_PER_QUAD> quad;
-      size_t i = 0;
-      for (const auto surfaceNodeId : surfaceMesh.quads[quadId]) {
-        auto nodePos = surfaceMesh.nodes[surfaceNodeId] - start;
-        const NodeId id = nodeIds(nodePos.x(), nodePos.y(), nodePos.z());
-        if (id == NO_NODE) {
-          throw std::runtime_error(
-              "Surface node does not belong to the voxel region");
-        }
-        getBoundaryNodes(surface.normal, surface.sign).push_back(id);
-        quad[i++] = id;
-      }
-      quads.push_back(quad);
-    }
-  }
-
-  // ------------------------------------------------------------
-  // 3. Build coordinate-wise Dirichlet constraints
+  // 2. Initialize Dirichlet constraints
   // ------------------------------------------------------------
 
   constrained = Eigen::Matrix<bool, Eigen::Dynamic, 3>::Constant(n, 3, false);
 
   Eigen::MatrixXd boundaryValues = Eigen::MatrixXd::Zero(n, 3);
 
-  for (Axis a = 0; a < DIMENSION; ++a) {
+  auto setConstraint = [&](NodeId id, int coordinate, double value) {
+    if (id >= n) {
+      throw std::runtime_error("Invalid boundary node ID");
+    }
 
-    const int coordinate = static_cast<int>(a);
+    if (constrained(id, coordinate)) {
 
-    for (IntegerSign sign : {POSITIVE, NEGATIVE}) {
+      const double error = std::abs(boundaryValues(id, coordinate) - value);
 
-      const auto &nodes = getBoundaryNodes(a, sign);
+      if (error > 1e-8) {
+        throw std::runtime_error("Inconsistent boundary constraints");
+      }
 
-      const double target = (sign == POSITIVE) ? 1.0 : 0.0;
+    } else {
 
-      for (NodeId id : nodes) {
+      constrained(id, coordinate) = true;
+      boundaryValues(id, coordinate) = value;
+    }
+  };
 
-        if (id >= n) {
-          throw std::runtime_error("Invalid boundary node ID");
-        }
+  // ------------------------------------------------------------
+  // 3. Process surface constraints
+  // ------------------------------------------------------------
 
-        if (constrained(id, coordinate)) {
+  for (const auto &sId : region.surfaceIds) {
 
-          const double error =
-              std::abs(boundaryValues(id, coordinate) - target);
+    const Surface &surface = surfaceMesh.surfaces[sId];
 
-          if (error > 1e-8) {
-            throw std::runtime_error("Inconsistent boundary constraints");
-          }
+    const int normal = static_cast<int>(surface.normal);
 
-        } else {
+    const double normalTarget = (surface.sign == POSITIVE) ? 1.0 : 0.0;
 
-          constrained(id, coordinate) = true;
-          boundaryValues(id, coordinate) = target;
+    // Tangential axes.
+    const int axisU = (normal + 1) % 3;
+    const int axisV = (normal + 2) % 3;
+
+    // ----------------------------------------------------------
+    // 3.1 Find tangential interpolation bounds for internal
+    //     surfaces
+    // ----------------------------------------------------------
+
+    double minU = std::numeric_limits<double>::max();
+    double maxU = std::numeric_limits<double>::lowest();
+
+    double minV = std::numeric_limits<double>::max();
+    double maxV = std::numeric_limits<double>::lowest();
+
+    if (surface.isInternal) {
+
+      for (QuadId quadId : surface.quads) {
+
+        for (const auto surfaceNodeId : surfaceMesh.quads[quadId]) {
+
+          const auto &pos = surfaceMesh.nodes[surfaceNodeId].cast<double>();
+
+          minU = std::min(minU, pos[axisU]);
+          maxU = std::max(maxU, pos[axisU]);
+
+          minV = std::min(minV, pos[axisV]);
+          maxV = std::max(maxV, pos[axisV]);
         }
       }
+
+      if (!surface.quads.empty()) {
+
+        if (maxU - minU <= 1e-12 || maxV - minV <= 1e-12) {
+
+          throw std::runtime_error(
+              "Degenerate internal surface interpolation domain");
+        }
+      }
+    }
+
+    // ----------------------------------------------------------
+    // 3.2 Apply constraints to every surface quad
+    // ----------------------------------------------------------
+
+    for (QuadId quadId : surface.quads) {
+
+      std::array<NodeId, NB_NODE_PER_QUAD> quad;
+
+      size_t i = 0;
+
+      for (const auto surfaceNodeId : surfaceMesh.quads[quadId]) {
+
+        const auto &pos = surfaceMesh.nodes[surfaceNodeId];
+
+        const auto nodePos = pos - start;
+
+        const NodeId id = nodeIds(nodePos.x(), nodePos.y(), nodePos.z());
+
+        if (id == NO_NODE) {
+          throw std::runtime_error(
+              "Surface node does not belong to the voxel region");
+        }
+
+        quad[i++] = id;
+
+        // ------------------------------------------------------
+        // Always constrain the normal coordinate.
+        // ------------------------------------------------------
+
+        setConstraint(id, normal, normalTarget);
+
+        // ------------------------------------------------------
+        // Only internal surfaces constrain tangential
+        // coordinates.
+        // ------------------------------------------------------
+
+        if (surface.isInternal) {
+
+          const double u = (pos[axisU] - minU) / (maxU - minU);
+
+          const double v = (pos[axisV] - minV) / (maxV - minV);
+
+          setConstraint(id, axisU, u);
+          setConstraint(id, axisV, v);
+        }
+      }
+
+      quads.push_back(quad);
     }
   }
 
@@ -287,10 +339,11 @@ void Cubifier::build() {
 
     const int ni = static_cast<int>(interior.size());
 
-    // Store all prescribed values for this coordinate.
+    // Store prescribed values.
     for (NodeId i = 0; i < n; ++i) {
 
       if (constrained(i, coordinate)) {
+
         mappedVertices(i, coordinate) = boundaryValues(i, coordinate);
       }
     }
@@ -299,11 +352,11 @@ void Cubifier::build() {
       continue;
     }
 
-    // --------------------------------------------------------
+    // ----------------------------------------------------------
     // Build reduced system:
     //
     // K_II * x_I = -K_IB * x_B
-    // --------------------------------------------------------
+    // ----------------------------------------------------------
 
     std::vector<Eigen::Triplet<double>> reducedTriplets;
 
@@ -315,7 +368,7 @@ void Cubifier::build() {
 
       // Eigen's default SparseMatrix is column-major.
       // InnerIterator(K, globalI) iterates column globalI.
-      // Therefore, the varying index is it.row().
+      // The varying index is it.row().
       for (Eigen::SparseMatrix<double>::InnerIterator it(K, globalI); it;
            ++it) {
 
@@ -340,27 +393,47 @@ void Cubifier::build() {
 
     A.makeCompressed();
 
-    // --------------------------------------------------------
+    // ----------------------------------------------------------
     // Solve
-    // --------------------------------------------------------
+    // ----------------------------------------------------------
 
-    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> solver;
+    // ----------------------------------------------------------
+    // Solve using Conjugate Gradient
+    // ----------------------------------------------------------
+
+    constexpr int MAX_ITERATIONS = 10000;
+    constexpr double TOLERANCE = 1e-10;
+
+    Eigen::ConjugateGradient<Eigen::SparseMatrix<double>,
+                             Eigen::Lower | Eigen::Upper,
+                             Eigen::IncompleteCholesky<double>>
+        solver;
+
+    solver.setMaxIterations(MAX_ITERATIONS);
+    solver.setTolerance(TOLERANCE);
 
     solver.compute(A);
 
     if (solver.info() != Eigen::Success) {
-      throw std::runtime_error("Failed to factorize harmonic system");
+      throw std::runtime_error(
+          "Failed to initialize conjugate gradient solver");
     }
 
+    std::cout << "START SOLVE " << std::endl;
     const Eigen::VectorXd solution = solver.solve(rhs);
 
     if (solver.info() != Eigen::Success || !solution.allFinite()) {
       throw std::runtime_error("Failed to solve harmonic system");
     }
 
-    // --------------------------------------------------------
+    if (solver.iterations() >= MAX_ITERATIONS && solver.error() > TOLERANCE) {
+      throw std::runtime_error(
+          "Conjugate gradient did not converge within iteration limit");
+    }
+
+    // ----------------------------------------------------------
     // Store this coordinate
-    // --------------------------------------------------------
+    // ----------------------------------------------------------
 
     for (int i = 0; i < ni; ++i) {
 
@@ -377,6 +450,7 @@ void Cubifier::build() {
     vertices[i] = mappedVertices.row(i).transpose();
   }
 }
+
 #include <vtkCellData.h>
 #include <vtkIntArray.h>
 

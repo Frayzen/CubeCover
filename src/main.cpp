@@ -27,7 +27,7 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
 
-  VoxelMesh mesh(tetMesh);
+  VoxelMesh mesh(tetMesh, 50);
 
   std::vector<Voxel> junctions;
 // #define COMPUTEJUNCTIONS
@@ -55,6 +55,7 @@ int main(int argc, char *argv[]) {
 #endif
 
   Voxel mid = mesh.bounds() / 2;
+  mid[2] += 5;
   for (Axis d = 0; d < DIMENSION; d++) {
     mesh.cut(d, mid);
   }
@@ -63,11 +64,11 @@ int main(int argc, char *argv[]) {
   // assert(mesh.cut(2, mid));
   mesh.cut(0, mesh.bounds() / 7);
   mesh.cut(0, (6 * mesh.bounds()) / 7);
-  mesh.cut(2, mesh.bounds() / 4);
 
-  Voxel cut = (3 * mesh.bounds()) / 4;
-  cut.z() -= 11;
-  mesh.cut(2, cut);
+  // mesh.cut(2, mesh.bounds() / 4);
+  // Voxel cut = (3 * mesh.bounds()) / 4;
+  // cut.z() -= 11;
+  // mesh.cut(2, cut);
 
   mesh.updateBoundaryNormals();
 
@@ -85,11 +86,11 @@ int main(int argc, char *argv[]) {
   SurfaceMesh surfaceMesh = generateSurface(mesh);
   primalRegions = surfaceMesh.buildPrimalRegions();
   size_t i = 0;
-  for (PrimalRegion &pr : primalRegions) {
-    Cubifier cubifier(surfaceMesh, pr);
-    cubifier.exportMesh("cubifier" + std::to_string(i) + ".vtu");
-    i++;
-  }
+  // for (PrimalRegion &pr : primalRegions) {
+  //   Cubifier cubifier(surfaceMesh, pr);
+  //   cubifier.exportMesh("cubifier" + std::to_string(i) + ".vtu");
+  //   i++;
+  // }
 
   surfaceMesh.exportMesh("surface.vtu", primalRegions);
 #endif

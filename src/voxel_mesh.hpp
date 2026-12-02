@@ -61,11 +61,12 @@ public:
 
   std::vector<DualRegion> regions;
 
-  void buildMesh();
+  void buildMesh(size_t amountVoxelMaxSide);
   double voxelSize;
   Vertex origin;
-  VoxelMesh(TetrahedralMesh &tetMesh) : tetMesh(tetMesh), voxelGraph(0) {
-    buildMesh();
+  VoxelMesh(TetrahedralMesh &tetMesh, size_t amountVoxelMaxSide)
+      : tetMesh(tetMesh), voxelGraph(0) {
+    buildMesh(amountVoxelMaxSide);
   }
 
   bool isCutAllowed(Axis a, const Voxel &v);
@@ -96,9 +97,11 @@ public:
              std::set<DualRegionId>>
   computeCutRegions(Axis axis, Voxel origin) const;
 
-  std::vector<Voxel> getNeighbours(const Voxel &v,
-                                   std::array<bool, DIMENSION> axisMask = {
-                                       true, true, true}) const;
+  std::vector<Voxel>
+  getCrossNeighbours(const Voxel &v,
+                     std::array<bool, DIMENSION> axisMask = {true, true, true},
+                     bool includeNoVoxel = false) const;
+  std::vector<Voxel> getCubeNeighbours(const Voxel &v) const;
 
   void saveDotfile(Axis a, std::string filename);
 };

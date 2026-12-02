@@ -391,9 +391,29 @@ bool VoxelMesh::cut(Axis axis, Voxel origin) {
   return true;
 }
 
+std::vector<Voxel> VoxelMesh::getCubeNeighbours(const Voxel &v) const {
+  const Voxel dimensions = bounds();
+  std::vector<Voxel> res;
+  for (int dx : {-1, 1}) {
+    for (int dy : {-1, 1}) {
+      for (int dz : {-1, 1}) {
+        Voxel neighbor = v;
+        neighbor += Voxel(dx, dy, dz);
+        if ((neighbor.array() < 0).any() ||
+            (neighbor.array() >= dimensions.array()).any())
+          continue;
+        if (getId(neighbor) != NO_VOXEL)
+          res.push_back(neighbor);
+      }
+    }
+  }
+  return res;
+}
+
 std::vector<Voxel>
-VoxelMesh::getNeighbours(const Voxel &v,
-                         std::array<bool, DIMENSION> axisMask) const {
+VoxelMesh::getCrossNeighbours(const Voxel &v,
+                              std::array<bool, DIMENSION> axisMask,
+                              bool includeNoVoxel) const {
   const Voxel dimensions = bounds();
   std::vector<Voxel> res;
   for (Axis a = 0; a < DIMENSION; a++) {
@@ -405,14 +425,14 @@ VoxelMesh::getNeighbours(const Voxel &v,
       if ((neighbor.array() < 0).any() ||
           (neighbor.array() >= dimensions.array()).any())
         continue;
-      if (getId(neighbor) != NO_VOXEL)
+      if (includeNoVoxel || getId(neighbor) != NO_VOXEL)
         res.push_back(neighbor);
     }
   }
   return res;
 }
 
-void VoxelMesh::buildMesh() {
+void VoxelMesh::buildMesh(size_t amountVoxelMaxSide) {
   BBox bbox;
   for (const Vertex &v : tetMesh.vertices)
     bbox.update(v);
@@ -421,7 +441,7 @@ void VoxelMesh::buildMesh() {
 
   const Vertex diff = bbox.max - bbox.min;
 
-  voxelSize = diff.maxCoeff() / 50.0;
+  voxelSize = diff.maxCoeff() / amountVoxelMaxSide;
 
   if (voxelSize <= 0.0)
     throw std::runtime_error("Invalid voxel size.");
@@ -465,8 +485,9 @@ void VoxelMesh::buildMesh() {
           initialRegion.voxels.push_back(Voxel(i, j, k));
           voxelToRegion(i, j, k) = 0;
           voxelBoundaryFlag(i, j, k) =
-              getNeighbours(Voxel(i, j, k)).size() != 6;
-          voxelEdgeFlag(i, j, k) = getNeighbours(Voxel(i, j, k)).size() <= 4;
+              getCrossNeighbours(Voxel(i, j, k)).size() != 6;
+          voxelEdgeFlag(i, j, k) =
+              getCrossNeighbours(Voxel(i, j, k)).size() <= 4;
         }
 
   regions.push_back(initialRegion);
@@ -567,11 +588,11 @@ std::vector<Voxel> VoxelMesh::findShortestPath(Voxel start, Voxel end, Axis a) {
     if (current == endId)
       break;
     const Voxel v = getVoxel(current);
-    for (const Voxel &neighbor : getNeighbours(v)) {
+    for (const Voxel &neighbor : getCrossNeighbours(v)) {
       if (!voxelBoundaryFlag(neighbor.x(), neighbor.y(), neighbor.z()))
         continue;
       const VoxelId neighborId = getId(neighbor);
-      const double nbNeighbour = getNeighbours(neighbor).size();
+      const double nbNeighbour = getCrossNeighbours(neighbor).size();
       const double cost = distanceToAB(neighborId) + nbNeighbour * nbNeighbour;
 
       const double newDistance = currentDistance + cost;

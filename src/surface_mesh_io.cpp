@@ -288,6 +288,12 @@ void SurfaceMesh::exportMesh(
   vtkNew<vtkIntArray> surfaceIds;
   surfaceIds->SetName("SurfaceId");
 
+  vtkNew<vtkIntArray> quadNormals;
+  quadNormals->SetName("QuadNormal");
+
+  vtkNew<vtkIntArray> quadNormalSign;
+  quadNormalSign->SetName("QuadNormalSign");
+
   vtkNew<vtkIntArray> surfaceNormals;
   surfaceNormals->SetName("SurfaceNormal");
 
@@ -303,8 +309,13 @@ void SurfaceMesh::exportMesh(
 
   vtkNew<vtkQuad> quad;
 
-  if (quadToAxisConstraint.empty())
-    std::cerr << "Warning: quad to axis constraint is empty" << std::endl;
+  if (surfaces.empty())
+    std::cerr << "Warning: no surfaces" << std::endl;
+  std::vector<Axis> quadToAxisConstraint(quads.size(), NO_AXIS);
+  for (const Surface &s : surfaces) {
+    for (QuadId qId : s.quads)
+      quadToAxisConstraint[qId] = s.normal;
+  }
 
   for (QuadId qId = 0; qId < quads.size(); ++qId) {
 
@@ -323,15 +334,14 @@ void SurfaceMesh::exportMesh(
 
     cellTypes->InsertNextValue(0);
     regionIds->InsertNextValue(static_cast<int>(quadToRegion[qId]));
-    if (quadToAxisConstraint.size() > qId)
-      quadColor->InsertNextValue(quadToAxisConstraint[qId]);
-    else
-      quadColor->InsertNextValue(-1);
+    quadColor->InsertNextValue(quadToAxisConstraint[qId]);
 
     pathIds->InsertNextValue(-1);
     pathNormals->InsertNextValue(-1);
     primalRegionIds->InsertNextValue(quadToPrimalRegionId[qId]);
     surfaceIds->InsertNextValue(quadToSurfaceId[qId]);
+    quadNormals->InsertNextValue(quadToNormal[qId]);
+    quadNormalSign->InsertNextValue(quadToNormalSign[qId]);
     surfaceNormals->InsertNextValue(quadToSurfaceNormal[qId]);
     surfaceSigns->InsertNextValue(quadToSurfaceSign[qId]);
 
@@ -363,6 +373,8 @@ void SurfaceMesh::exportMesh(
     pathNormals->InsertNextValue(-1);
     primalRegionIds->InsertNextValue(-1);
     surfaceIds->InsertNextValue(-1);
+    quadNormals->InsertNextValue(-1);
+    quadNormalSign->InsertNextValue(-1);
     surfaceNormals->InsertNextValue(-1);
     surfaceSigns->InsertNextValue(-1);
     isBoundary->InsertNextValue(0);
@@ -421,6 +433,8 @@ void SurfaceMesh::exportMesh(
       pathNormals->InsertNextValue(static_cast<int>(path.normal));
       primalRegionIds->InsertNextValue(-1);
       surfaceIds->InsertNextValue(-1);
+      quadNormals->InsertNextValue(-1);
+      quadNormalSign->InsertNextValue(-1);
       surfaceNormals->InsertNextValue(-1);
       surfaceSigns->InsertNextValue(-1);
       isBoundary->InsertNextValue(0);
@@ -439,6 +453,8 @@ void SurfaceMesh::exportMesh(
   grid->GetPointData()->AddArray(isCorner);
   grid->GetCellData()->AddArray(primalRegionIds);
   grid->GetCellData()->AddArray(surfaceIds);
+  grid->GetCellData()->AddArray(quadNormals);
+  grid->GetCellData()->AddArray(quadNormalSign);
   grid->GetCellData()->AddArray(surfaceNormals);
   grid->GetCellData()->AddArray(surfaceSigns);
   grid->GetCellData()->AddArray(isBoundary);

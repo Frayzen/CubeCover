@@ -152,49 +152,89 @@ SurfaceId PrimalRegion::getSurfaceFromPosition(const Vertex &v) {
       {2, POSITIVE, {4, 5, 6, 7}},
   };
 
+  double minDistanceSquared = std::numeric_limits<double>::max();
+  SurfaceId closestSurface = NO_SURFACE;
+
+  const auto pointTriangleDistanceSquared = [](const Vertex &p, const Vertex &a,
+                                               const Vertex &b,
+                                               const Vertex &c) -> double {
+    const auto ab = b - a;
+    const auto ac = c - a;
+    const auto ap = p - a;
+
+    const double d1 = ab.dot(ap);
+    const double d2 = ac.dot(ap);
+
+    if (d1 <= 0.0 && d2 <= 0.0)
+      return (p - a).squaredNorm();
+
+    const auto bp = p - b;
+    const double d3 = ab.dot(bp);
+    const double d4 = ac.dot(bp);
+
+    if (d3 >= 0.0 && d4 <= d3)
+      return (p - b).squaredNorm();
+
+    const double vc = d1 * d4 - d3 * d2;
+
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+      const double v = d1 / (d1 - d3);
+      const auto q = a + v * ab;
+      return (p - q).squaredNorm();
+    }
+
+    const auto cp = p - c;
+    const double d5 = ab.dot(cp);
+    const double d6 = ac.dot(cp);
+
+    if (d6 >= 0.0 && d5 <= d6)
+      return (p - c).squaredNorm();
+
+    const double vb = d5 * d2 - d1 * d6;
+
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+      const double w = d2 / (d2 - d6);
+      const auto q = a + w * ac;
+      return (p - q).squaredNorm();
+    }
+
+    const double va = d3 * d6 - d5 * d4;
+
+    if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+      const double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+      const auto q = b + w * (c - b);
+      return (p - q).squaredNorm();
+    }
+
+    const double denom = 1.0 / (va + vb + vc);
+    const double v = vb * denom;
+    const double w = vc * denom;
+
+    const auto q = a + ab * v + ac * w;
+
+    return (p - q).squaredNorm();
+  };
+
   for (const auto &face : faces) {
-    const int axis = face.axis;
-    const int u = (axis + 1) % 3;
-    const int w = (axis + 2) % 3;
+    const auto &c = face.corners;
 
-    double minU = std::numeric_limits<double>::max();
-    double maxU = std::numeric_limits<double>::lowest();
-    double minW = std::numeric_limits<double>::max();
-    double maxW = std::numeric_limits<double>::lowest();
+    const Vertex a = corners[c[0]].cast<double>();
+    const Vertex b = corners[c[1]].cast<double>();
+    const Vertex cc = corners[c[2]].cast<double>();
+    const Vertex d = corners[c[3]].cast<double>();
 
-    double minNormal = std::numeric_limits<double>::max();
-    double maxNormal = std::numeric_limits<double>::lowest();
+    // Split quadrilateral into two triangles.
+    const double distance1 = pointTriangleDistanceSquared(v, a, b, cc);
 
-    for (const int index : face.corners) {
-      const auto &p = corners[index].cast<double>();
+    const double distance2 = pointTriangleDistanceSquared(v, a, cc, d);
 
-      minU = std::min(minU, p[u]);
-      maxU = std::max(maxU, p[u]);
+    const double distanceSquared = std::min(distance1, distance2);
 
-      minW = std::min(minW, p[w]);
-      maxW = std::max(maxW, p[w]);
-
-      minNormal = std::min(minNormal, p[axis]);
-      maxNormal = std::max(maxNormal, p[axis]);
-    }
-
-    // Check whether the point lies within the face bounds.
-    if (v[u] < minU || v[u] > maxU || v[w] < minW || v[w] > maxW) {
-      continue;
-    }
-
-    // Check whether the point is outside the region
-    // along the face normal.
-    if (face.sign == POSITIVE) {
-      if (v[axis] >= maxNormal) {
-        return getSurfaceId(static_cast<Axis>(axis), face.sign);
-      }
-    } else {
-      if (v[axis] <= minNormal) {
-        return getSurfaceId(static_cast<Axis>(axis), face.sign);
-      }
+    if (distanceSquared < minDistanceSquared) {
+      minDistanceSquared = distanceSquared;
+      closestSurface = getSurfaceId(static_cast<Axis>(face.axis), face.sign);
     }
   }
 
-  return NO_SURFACE;
+  return closestSurface;
 }

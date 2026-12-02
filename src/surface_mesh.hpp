@@ -1,6 +1,5 @@
 #ifndef SURFACE_MESH_HPP
 #define SURFACE_MESH_HPP
-#include "constants.hpp"
 #include "ids.hpp"
 #include "primal_region.hpp"
 #include "signed_axis.hpp"
@@ -31,6 +30,7 @@ struct Surface {
   Axis normal;
   IntegerSign sign;
   std::set<DualRegionId> regions;
+  bool isInternal;
 
   bool allRegionsInSet(const std::set<DualRegionId> &dualRegionIds) const {
     for (DualRegionId id : regions) {
@@ -74,8 +74,6 @@ public:
   std::vector<Axis> quadToNormal;
   std::vector<IntegerSign> quadToNormalSign;
   std::vector<std::vector<QuadId>> regionToQuadIds;
-
-  std::vector<Axis> quadToAxisConstraint;
 
   // Primal regions
   std::vector<Surface> surfaces;
