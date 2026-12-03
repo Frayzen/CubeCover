@@ -2,6 +2,7 @@
 #include "dual_saver.hpp"
 #include "ids.hpp"
 #include "mesh_loader.hpp"
+#include "primal_region.hpp"
 #include "signed_axis.hpp"
 #include "surface_mesh.hpp"
 #include "voxel_mesh.hpp"
@@ -65,10 +66,10 @@ int main(int argc, char *argv[]) {
   mesh.cut(0, mesh.bounds() / 7);
   mesh.cut(0, (6 * mesh.bounds()) / 7);
 
-  // mesh.cut(2, mesh.bounds() / 4);
-  // Voxel cut = (3 * mesh.bounds()) / 4;
-  // cut.z() -= 11;
-  // mesh.cut(2, cut);
+  mesh.cut(2, mesh.bounds() / 4);
+  Voxel cut = (3 * mesh.bounds()) / 4;
+  cut.z() -= 11;
+  mesh.cut(2, cut);
 
   mesh.updateBoundaryNormals();
 
@@ -79,20 +80,15 @@ int main(int argc, char *argv[]) {
   std::vector<Voxel> corners;
   saveDual("dual.vtu", mesh);
 
-  std::vector<PrimalRegion> primalRegions;
-
-#define COMPUTEPATHS
-#ifdef COMPUTEPATHS
-  SurfaceMesh surfaceMesh = generateSurface(mesh);
-  primalRegions = surfaceMesh.buildPrimalRegions();
+#define COMPUTEPRIMALS
+#ifdef COMPUTEPRIMALS
+  std::vector<PrimalRegion> primalRegions = buildPrimalRegions(mesh);
   size_t i = 0;
-  // for (PrimalRegion &pr : primalRegions) {
-  //   Cubifier cubifier(surfaceMesh, pr);
-  //   cubifier.exportMesh("cubifier" + std::to_string(i) + ".vtu");
-  //   i++;
-  // }
-
-  surfaceMesh.exportMesh("surface.vtu", primalRegions);
+  for (PrimalRegion &pr : primalRegions) {
+    SurfaceMesh surfaceMesh(pr);
+    surfaceMesh.exportMesh("test" + std::to_string(i++) + ".vtu");
+    // Cubifier cubfiier();
+  }
 #endif
 
   VoxelMeshSaver saver(mesh);
@@ -160,18 +156,15 @@ int main(int argc, char *argv[]) {
   saver.addField("allowedCutY", allowedCutY);
   saver.addField("allowedCutZ", allowedCutZ);
 
-  std::vector<int> primalRegionIds(mesh.nbVoxel, NO_PRIMAL_REGION);
-  size_t curId = 0;
-  for (PrimalRegion &pr : primalRegions) {
-    for (Voxel &v : pr.voxels) {
-      VoxelId id = mesh.getId(v);
-      assert(id != NO_VOXEL);
-      if (id != NO_VOXEL)
-        primalRegionIds[id] = curId;
+#ifdef COMPUTEPRIMALS
+  std::vector<double> primalRegionId(mesh.nbVoxel, NO_PRIMAL_REGION);
+  for (PrimalRegion &p : primalRegions)
+    for (Voxel v : p.voxels) {
+      assert(primalRegionId[mesh.getId(v)] == NO_PRIMAL_REGION);
+      primalRegionId[mesh.getId(v)] = p.id;
     }
-    curId++;
-  }
-  saver.addField("primalRegions", primalRegionIds);
+  saver.addField("primalRegionId", primalRegionId);
+#endif
 
   saver.saveMesh();
 }

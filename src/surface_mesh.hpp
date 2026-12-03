@@ -15,12 +15,6 @@ struct SurfacePath {
   DualRegionId regions[2];
 };
 
-enum FacePathFlag : unsigned char {
-  NO_PATH = 0,
-  LEFT_PATH = 1 << 0,
-  RIGHT_PATH = 1 << 1
-};
-
 using Edge = std::array<NodeId, 2>;
 using Quad = std::array<NodeId, 4>;
 using QuadEdges = std::array<EdgeId, 4>;
@@ -43,26 +37,21 @@ struct Surface {
 
 struct SurfaceMesh {
 private:
-  // get the square (or box) of adjacent regions. if some adjacent regions are
-  // missing, sets the resMissingChild flag; otherwise, leave it as is
-
-  std::set<DualRegionId> getBox(const DualRegionId id, bool &resMissingChild,
-                                std::set<Axis> excludedAxes = {}) const;
-
   NodeId getVertexId(const GridVertex &p);
 
   EdgeId getEdgeId(NodeId a, NodeId b);
 
-  QuadId addQuad(const std::array<GridVertex, 4> &corners,
-                 DualRegionId regionId, Axis normal, IntegerSign normalSign);
-  QuadId addQuad(Voxel v, DualRegionId regionId, Axis normal,
-                 IntegerSign normalSign);
+  QuadId addQuad(const std::array<GridVertex, 4> &corners, Axis normal,
+                 IntegerSign normalSign, DualRegionId regionId);
+  QuadId addQuad(Voxel v, Axis normal, IntegerSign normalSign);
 
   std::map<EdgeKey, EdgeId> edgeToId;
   std::map<GridVertex, NodeId> vertexToId;
+  void buildPrimalRegions();
+  void generateSurface();
 
 public:
-  const VoxelMesh &m;
+  const PrimalRegion &region;
 
   std::vector<Voxel> nodes;
   std::vector<Edge> edges;
@@ -73,9 +62,7 @@ public:
   std::vector<DualRegionId> quadToRegion;
   std::vector<Axis> quadToNormal;
   std::vector<IntegerSign> quadToNormalSign;
-  std::vector<std::vector<QuadId>> regionToQuadIds;
 
-  // Primal regions
   std::vector<Surface> surfaces;
 
   // Edge connectivity
@@ -93,9 +80,9 @@ public:
   // For each edge, the paths using it.
   std::vector<std::vector<PathId>> edgeToPaths;
 
-  explicit SurfaceMesh(const VoxelMesh &mesh);
+  SurfaceMesh(const PrimalRegion &region);
 
-  NodeId findCorner(DualRegionId regionId) const;
+  NodeId findCorner(Voxel target) const;
 
   std::vector<NodeId> findCorners() const;
 
@@ -105,12 +92,8 @@ public:
 
   std::vector<SurfacePath> findPaths();
 
-  void exportMesh(std::string filename,
-                  const std::vector<PrimalRegion> &primalRegions) const;
-  std::vector<PrimalRegion> buildPrimalRegions();
-
+  void exportMesh(std::string filename) const;
   friend SurfaceMesh generateSurface(const VoxelMesh &m);
 };
 
-SurfaceMesh generateSurface(const VoxelMesh &m);
 #endif

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <queue>
 #include <vector>
 
 void PrimalRegion::reorderDualRegionsToVTK(const VoxelMesh &mesh) {
@@ -110,12 +111,19 @@ PrimalRegion::getRegionFromFace(Axis a, IntegerSign sign) const {
   return res;
 }
 
-Voxel PrimalRegion::getRegionNormals(DualRegionId dualRegionId) const {
-  const std::array<Voxel, NB_NODE_PER_HEX> normals = {
-      Voxel(-1, -1, -1), Voxel(+1, -1, -1), Voxel(+1, +1, -1),
-      Voxel(-1, +1, -1), Voxel(-1, -1, +1), Voxel(+1, -1, +1),
-      Voxel(+1, +1, +1), Voxel(-1, +1, +1),
-  };
+std::array<IntegerSign, DIMENSION>
+PrimalRegion::getRegionNormals(DualRegionId dualRegionId) const {
+  const std::array<std::array<IntegerSign, DIMENSION>, NB_NODE_PER_HEX>
+      normals = {{
+          {{NEGATIVE, NEGATIVE, NEGATIVE}},
+          {{POSITIVE, NEGATIVE, NEGATIVE}},
+          {{POSITIVE, POSITIVE, NEGATIVE}},
+          {{NEGATIVE, POSITIVE, NEGATIVE}},
+          {{NEGATIVE, NEGATIVE, POSITIVE}},
+          {{POSITIVE, NEGATIVE, POSITIVE}},
+          {{POSITIVE, POSITIVE, POSITIVE}},
+          {{NEGATIVE, POSITIVE, POSITIVE}},
+      }};
   size_t i = 0;
   for (DualRegionId rId : dualRegions) {
     if (rId == dualRegionId)
@@ -125,116 +133,145 @@ Voxel PrimalRegion::getRegionNormals(DualRegionId dualRegionId) const {
   throw std::runtime_error("Dual region id not in the regions");
 };
 
-SurfaceId PrimalRegion::getSurfaceFromPosition(const Vertex &v) {
-  struct Face {
-    int axis;
-    IntegerSign sign;
-    int corners[4];
-  };
+// get the square (or box) of adjacent regions. if some adjacent regions are
+// missing, sets the resMissingChild flag; otherwise, set it to false
+static std::set<DualRegionId> getBox(const VoxelMesh &m, const DualRegionId id,
+                                     bool &resMissingChild,
+                                     std::set<Axis> excludedAxes = {}) {
+  resMissingChild = false;
+  std::set<DualRegionId> dualRegionIds;
+  std::function<void(const DualRegion &current, std::set<Axis> excludedAxes)>
+      addBox = [&](const DualRegion &current, std::set<Axis> excludedAxes) {
+        if (resMissingChild)
+          return;
 
-  static constexpr Face faces[] = {
-      // X-
-      {0, NEGATIVE, {0, 3, 7, 4}},
+        dualRegionIds.insert(current.id);
 
-      // X+
-      {0, POSITIVE, {1, 2, 6, 5}},
+        for (Axis axis = 0; axis < DIMENSION; axis++) {
+          if (excludedAxes.contains(axis))
+            continue;
 
-      // Y-
-      {1, NEGATIVE, {0, 1, 5, 4}},
+          if (current.children[axis].empty()) {
+            resMissingChild = true;
+            return;
+          }
 
-      // Y+
-      {1, POSITIVE, {3, 2, 6, 7}},
+          assert(current.children[axis].size() == 1);
 
-      // Z-
-      {2, NEGATIVE, {0, 1, 2, 3}},
+          const DualRegion &child =
+              m.regions[current.children[axis][0].regionId];
 
-      // Z+
-      {2, POSITIVE, {4, 5, 6, 7}},
-  };
+          auto childExcludedAxes = excludedAxes;
+          childExcludedAxes.insert(axis);
 
-  double minDistanceSquared = std::numeric_limits<double>::max();
-  SurfaceId closestSurface = NO_SURFACE;
+          addBox(child, std::move(childExcludedAxes));
 
-  const auto pointTriangleDistanceSquared = [](const Vertex &p, const Vertex &a,
-                                               const Vertex &b,
-                                               const Vertex &c) -> double {
-    const auto ab = b - a;
-    const auto ac = c - a;
-    const auto ap = p - a;
+          if (resMissingChild)
+            return;
+        }
+      };
+  addBox(m.regions[id], excludedAxes);
+  return dualRegionIds;
+}
 
-    const double d1 = ab.dot(ap);
-    const double d2 = ac.dot(ap);
+void PrimalRegion::appendVoxel(const Voxel &v) {
+  voxels.push_back(v);
+  startVoxel = startVoxel.cwiseMin(v);
+  endVoxel = endVoxel.cwiseMax(v + Voxel(1, 1, 1));
+}
 
-    if (d1 <= 0.0 && d2 <= 0.0)
-      return (p - a).squaredNorm();
+std::vector<PrimalRegion> buildPrimalRegions(const VoxelMesh &m) {
+  std::vector<PrimalRegion> primalRegions;
 
-    const auto bp = p - b;
-    const double d3 = ab.dot(bp);
-    const double d4 = ac.dot(bp);
+  auto dim = m.bounds();
+  auto voxelToPrimalRegionIdsPtr =
+      std::make_shared<Eigen::Tensor<VoxelId, DIMENSION>>(dim.x(), dim.y(),
+                                                          dim.z());
+  Eigen::Tensor<VoxelId, DIMENSION> &voxelToPrimalRegionIds =
+      *voxelToPrimalRegionIdsPtr;
+  voxelToPrimalRegionIds.setConstant(NO_PRIMAL_REGION);
 
-    if (d3 >= 0.0 && d4 <= d3)
-      return (p - b).squaredNorm();
-
-    const double vc = d1 * d4 - d3 * d2;
-
-    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
-      const double v = d1 / (d1 - d3);
-      const auto q = a + v * ab;
-      return (p - q).squaredNorm();
+  for (const DualRegion &region : m.regions) {
+    bool missingChild = false;
+    std::set<DualRegionId> dualRegionIds = getBox(m, region.id, missingChild);
+    if (missingChild)
+      continue;
+    Voxel parametricOffset = Voxel::Zero();
+    for (Axis a = 0; a < DIMENSION; ++a) {
+      DualRegionId cur = region.id;
+      size_t coord = 0;
+      while (!m.regions[cur].children[a].empty()) {
+        assert(m.regions[cur].children[a].size() == 1);
+        cur = m.regions[cur].children[a][0].regionId;
+        coord++;
+      }
+      parametricOffset[a] = coord;
     }
 
-    const auto cp = p - c;
-    const double d5 = ab.dot(cp);
-    const double d6 = ac.dot(cp);
+    assert(dualRegionIds.size() == 8);
 
-    if (d6 >= 0.0 && d5 <= d6)
-      return (p - c).squaredNorm();
+    PrimalRegion &primalRegion =
+        primalRegions.emplace_back(m, voxelToPrimalRegionIdsPtr);
+    primalRegion.id = primalRegions.size() - 1;
 
-    const double vb = d5 * d2 - d1 * d6;
+    primalRegion.parametricOffset = parametricOffset;
 
-    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
-      const double w = d2 / (d2 - d6);
-      const auto q = a + w * ac;
-      return (p - q).squaredNorm();
+    size_t i = 0;
+
+    for (DualRegionId id : dualRegionIds) {
+      primalRegion.dualRegions[i] = id;
+      i++;
     }
 
-    const double va = d3 * d6 - d5 * d4;
+    primalRegion.reorderDualRegionsToVTK(m);
+  }
+  std::vector<std::array<DualRegionId, DIMENSION>> dualParents(
+      m.regions.size(), {NO_DUAL_REGION, NO_DUAL_REGION, NO_DUAL_REGION});
+  for (const DualRegion &region : m.regions) {
+    for (Axis a = 0; a < DIMENSION; a++)
+      for (const DualRegionInterface &i : region.children[a])
+        dualParents[i.regionId][a] = region.id;
+  }
 
-    if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
-      const double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-      const auto q = b + w * (c - b);
-      return (p - q).squaredNorm();
-    }
-
-    const double denom = 1.0 / (va + vb + vc);
-    const double v = vb * denom;
-    const double w = vc * denom;
-
-    const auto q = a + ab * v + ac * w;
-
-    return (p - q).squaredNorm();
-  };
-
-  for (const auto &face : faces) {
-    const auto &c = face.corners;
-
-    const Vertex a = corners[c[0]].cast<double>();
-    const Vertex b = corners[c[1]].cast<double>();
-    const Vertex cc = corners[c[2]].cast<double>();
-    const Vertex d = corners[c[3]].cast<double>();
-
-    // Split quadrilateral into two triangles.
-    const double distance1 = pointTriangleDistanceSquared(v, a, b, cc);
-
-    const double distance2 = pointTriangleDistanceSquared(v, a, cc, d);
-
-    const double distanceSquared = std::min(distance1, distance2);
-
-    if (distanceSquared < minDistanceSquared) {
-      minDistanceSquared = distanceSquared;
-      closestSurface = getSurfaceId(static_cast<Axis>(face.axis), face.sign);
+  std::queue<Voxel> floodingVoxels;
+  for (PrimalRegion &pr : primalRegions) {
+    for (DualRegionId drId : pr.dualRegions) {
+      const DualRegion &dr = m.regions[drId];
+      std::array<IntegerSign, DIMENSION> normals = pr.getRegionNormals(drId);
+      Voxel minimum = dr.startSlices;
+      Voxel maximum = dr.endSlices;
+      Voxel half = minimum + (maximum - minimum) / 2;
+      for (Axis a = 0; a < DIMENSION; a++) {
+        if (normals[a] == POSITIVE && dualParents[drId][a] != NO_DUAL_REGION)
+          maximum[a] = half[a];
+        if (normals[a] == NEGATIVE && !dr.children[a].empty())
+          minimum[a] = half[a];
+      }
+      for (const Voxel &v : dr.voxels) {
+        if ((v.array() < minimum.array()).any())
+          continue;
+        if ((v.array() >= maximum.array()).any())
+          continue;
+        pr.appendVoxel(v);
+        voxelToPrimalRegionIds(v.x(), v.y(), v.z()) = pr.id;
+        floodingVoxels.push(v);
+      }
     }
   }
 
-  return closestSurface;
+  while (!floodingVoxels.empty()) {
+    const Voxel v = floodingVoxels.front();
+    floodingVoxels.pop();
+    const VoxelId regionId = voxelToPrimalRegionIds(v.x(), v.y(), v.z());
+    for (const Voxel &neighbor : m.getCrossNeighbours(v)) {
+      VoxelId &neighborRegionId =
+          voxelToPrimalRegionIds(neighbor.x(), neighbor.y(), neighbor.z());
+      if (neighborRegionId != NO_PRIMAL_REGION)
+        continue;
+      neighborRegionId = regionId;
+      primalRegions[regionId].appendVoxel(neighbor);
+      floodingVoxels.push(neighbor);
+    }
+  }
+  return primalRegions;
 }

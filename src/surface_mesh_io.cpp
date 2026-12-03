@@ -55,8 +55,8 @@ EdgeId SurfaceMesh::getEdgeId(NodeId a, NodeId b) {
 // --------------------------------------------------------
 
 QuadId SurfaceMesh::addQuad(const std::array<GridVertex, 4> &corners,
-                            DualRegionId regionId, Axis normal,
-                            IntegerSign normalSign) {
+                            Axis normal, IntegerSign normalSign,
+                            DualRegionId regionId) {
   Quad quad;
   QuadEdges quadEdges;
 
@@ -72,10 +72,9 @@ QuadId SurfaceMesh::addQuad(const std::array<GridVertex, 4> &corners,
 
   quads.push_back(quad);
   quadToEdges.push_back(quadEdges);
-  quadToRegion.push_back(regionId);
   quadToNormal.push_back(normal);
+  quadToRegion.push_back(regionId);
   quadToNormalSign.push_back(normalSign);
-  regionToQuadIds[regionId].push_back(qId);
 
   for (EdgeId eId : quadEdges)
     edgeToQuads[eId].push_back(qId);
@@ -83,8 +82,7 @@ QuadId SurfaceMesh::addQuad(const std::array<GridVertex, 4> &corners,
   return qId;
 }
 
-QuadId SurfaceMesh::addQuad(Voxel v, DualRegionId regionId, Axis normal,
-                            IntegerSign normalSign) {
+QuadId SurfaceMesh::addQuad(Voxel v, Axis normal, IntegerSign normalSign) {
   std::array<GridVertex, 4> corners;
   GridVertex cur = {v.x(), v.y(), v.z()};
   if (normalSign == POSITIVE)
@@ -103,20 +101,19 @@ QuadId SurfaceMesh::addQuad(Voxel v, DualRegionId regionId, Axis normal,
     cur[prevAxis] = v[prevAxis] + offset[1];
     corners[cornerId++] = cur;
   }
-  return addQuad(corners, regionId, normal, normalSign);
+  DualRegionId dualRegionId =
+      region.voxelMesh.voxelToRegion(v.x(), v.y(), v.z());
+  return addQuad(corners, normal, normalSign, dualRegionId);
 }
 
 // ============================================================
 // Generate surface mesh
 // ============================================================
 
-SurfaceMesh generateSurface(const VoxelMesh &m) {
-
-  SurfaceMesh surface(m);
-
-  const SliceId nx = m.voxels.dimension(0);
-  const SliceId ny = m.voxels.dimension(1);
-  const SliceId nz = m.voxels.dimension(2);
+void SurfaceMesh::generateSurface() {
+  const SliceId nx = region.voxelMesh.voxels.dimension(0);
+  const SliceId ny = region.voxelMesh.voxels.dimension(1);
+  const SliceId nz = region.voxelMesh.voxels.dimension(2);
 
   // --------------------------------------------------------
   // Occupancy
@@ -126,132 +123,83 @@ SurfaceMesh generateSurface(const VoxelMesh &m) {
     if (x >= nx || y >= ny || z >= nz)
       return false;
 
-    return m.voxels(x, y, z) != NO_VOXEL;
+    return (*region.voxelToPrimalRegion)(x, y, z) == region.id;
   };
 
   // --------------------------------------------------------
   // Generate exposed voxel faces
   // --------------------------------------------------------
 
-  for (SliceId x = 0; x < nx; ++x) {
+  for (Voxel v : region.voxels) {
+    SliceId x = v.x();
+    SliceId y = v.y();
+    SliceId z = v.z();
+    const SliceId xp = x + 1;
+    const SliceId yp = y + 1;
+    const SliceId zp = z + 1;
 
-    for (SliceId y = 0; y < ny; ++y) {
+    DualRegionId dualRegionId =
+        region.voxelMesh.voxelToRegion(v.x(), v.y(), v.z());
 
-      for (SliceId z = 0; z < nz; ++z) {
+    // LEFT (-X)
+    if (x == 0 || !isOccupied(x - 1, y, z)) {
 
-        if (!isOccupied(x, y, z))
-          continue;
+      addQuad({{{{x, y, z}}, {{x, y, zp}}, {{x, yp, zp}}, {{x, yp, z}}}}, 0,
+              NEGATIVE, dualRegionId);
+    }
 
-        const DualRegionId rId = m.voxelToRegion(x, y, z);
+    // RIGHT (+X)
+    if (!isOccupied(xp, y, z)) {
 
-        const SliceId xp = x + 1;
-        const SliceId yp = y + 1;
-        const SliceId zp = z + 1;
+      addQuad({{{{xp, y, z}}, {{xp, yp, z}}, {{xp, yp, zp}}, {{xp, y, zp}}}}, 0,
+              POSITIVE, dualRegionId);
+    }
 
-        // LEFT (-X)
-        if (x == 0 || !isOccupied(x - 1, y, z)) {
+    // FRONT (-Y)
+    if (y == 0 || !isOccupied(x, y - 1, z)) {
 
-          surface.addQuad(
-              {{{{x, y, z}}, {{x, y, zp}}, {{x, yp, zp}}, {{x, yp, z}}}}, rId,
-              0, NEGATIVE);
-        }
+      addQuad({{{{x, y, z}}, {{xp, y, z}}, {{xp, y, zp}}, {{x, y, zp}}}}, 1,
+              NEGATIVE, dualRegionId);
+    }
 
-        // RIGHT (+X)
-        if (!isOccupied(xp, y, z)) {
+    // BACK (+Y)
+    if (!isOccupied(x, yp, z)) {
 
-          surface.addQuad(
-              {{{{xp, y, z}}, {{xp, yp, z}}, {{xp, yp, zp}}, {{xp, y, zp}}}},
-              rId, 0, POSITIVE);
-        }
+      addQuad({{{{x, yp, z}}, {{x, yp, zp}}, {{xp, yp, zp}}, {{xp, yp, z}}}}, 1,
+              POSITIVE, dualRegionId);
+    }
 
-        // FRONT (-Y)
-        if (y == 0 || !isOccupied(x, y - 1, z)) {
+    // BOTTOM (-Z)
+    if (z == 0 || !isOccupied(x, y, z - 1)) {
 
-          surface.addQuad(
-              {{{{x, y, z}}, {{xp, y, z}}, {{xp, y, zp}}, {{x, y, zp}}}}, rId,
-              1, NEGATIVE);
-        }
+      addQuad({{{{x, y, z}}, {{x, yp, z}}, {{xp, yp, z}}, {{xp, y, z}}}}, 2,
+              NEGATIVE, dualRegionId);
+    }
 
-        // BACK (+Y)
-        if (!isOccupied(x, yp, z)) {
+    // TOP (+Z)
+    if (!isOccupied(x, y, zp)) {
 
-          surface.addQuad(
-              {{{{x, yp, z}}, {{x, yp, zp}}, {{xp, yp, zp}}, {{xp, yp, z}}}},
-              rId, 1, POSITIVE);
-        }
-
-        // BOTTOM (-Z)
-        if (z == 0 || !isOccupied(x, y, z - 1)) {
-
-          surface.addQuad(
-              {{{{x, y, z}}, {{x, yp, z}}, {{xp, yp, z}}, {{xp, y, z}}}}, rId,
-              2, NEGATIVE);
-        }
-
-        // TOP (+Z)
-        if (!isOccupied(x, y, zp)) {
-
-          surface.addQuad(
-              {{{{x, y, zp}}, {{xp, y, zp}}, {{xp, yp, zp}}, {{x, yp, zp}}}},
-              rId, 2, POSITIVE);
-        }
-      }
+      addQuad({{{{x, y, zp}}, {{xp, y, zp}}, {{xp, yp, zp}}, {{x, yp, zp}}}}, 2,
+              POSITIVE, dualRegionId);
     }
   }
-
-  return surface;
 }
 
-void SurfaceMesh::exportMesh(
-    std::string filename,
-    const std::vector<PrimalRegion> &primalRegions) const {
-
-  if (quads.size() != quadToRegion.size()) {
-    throw std::runtime_error("SurfaceMesh: quadToRegion size mismatch.");
-  }
-
-  if (regionCorners.size() != m.regions.size()) {
-    throw std::runtime_error("SurfaceMesh: regionCorners size mismatch.");
-  }
+void SurfaceMesh::exportMesh(std::string filename) const {
 
   // Map each boundary quad to its primal region and surface.
   std::vector<int> quadToPrimalRegionId(quads.size(), -1);
   std::vector<int> quadToSurfaceId(quads.size(), -1);
   std::vector<int> quadToSurfaceNormal(quads.size(), -1);
   std::vector<int> quadToSurfaceSign(quads.size(), -1);
+  for (const Surface &surface : surfaces) {
+    for (QuadId qId : surface.quads) {
 
-  for (PrimalRegionId prId = 0; prId < primalRegions.size(); ++prId) {
+      if (qId >= quads.size())
+        throw std::runtime_error("SurfaceMesh: invalid surface quad index.");
 
-    for (SurfaceId sId : primalRegions[prId].surfaceIds) {
-
-      if (sId == NO_SURFACE)
-        continue;
-
-      if (sId >= surfaces.size())
-        throw std::runtime_error("SurfaceMesh: invalid surface index.");
-
-      const Surface &surface = surfaces[sId];
-
-      for (QuadId qId : surface.quads) {
-
-        if (qId >= quads.size())
-          throw std::runtime_error("SurfaceMesh: invalid surface quad index.");
-
-        // A quad must have a unique primal-region/surface association.
-        if (quadToPrimalRegionId[qId] != -1) {
-          if (quadToPrimalRegionId[qId] != static_cast<int>(prId) ||
-              quadToSurfaceId[qId] != static_cast<int>(sId)) {
-            throw std::runtime_error("SurfaceMesh: quad belongs to multiple "
-                                     "primal region surfaces.");
-          }
-          continue;
-        }
-
-        quadToPrimalRegionId[qId] = static_cast<int>(prId);
-        quadToSurfaceId[qId] = static_cast<int>(sId);
-        quadToSurfaceNormal[qId] = static_cast<int>(surface.normal);
-        quadToSurfaceSign[qId] = surface.sign == POSITIVE ? 1 : -1;
-      }
+      quadToSurfaceNormal[qId] = static_cast<int>(surface.normal);
+      quadToSurfaceSign[qId] = surface.sign == POSITIVE ? 1 : -1;
     }
   }
 
@@ -259,7 +207,7 @@ void SurfaceMesh::exportMesh(
   points->SetNumberOfPoints(static_cast<vtkIdType>(nodes.size()));
 
   for (NodeId i = 0; i < nodes.size(); ++i) {
-    const Vertex &v = nodes[i].cast<double>() * m.voxelSize;
+    const Vertex &v = nodes[i].cast<double>() * region.voxelMesh.voxelSize;
 
     points->SetPoint(static_cast<vtkIdType>(i), v.x(), v.y(), v.z());
   }
@@ -272,9 +220,6 @@ void SurfaceMesh::exportMesh(
 
   vtkNew<vtkIntArray> quadColor;
   quadColor->SetName("QuadColor");
-
-  vtkNew<vtkIntArray> regionIds;
-  regionIds->SetName("RegionId");
 
   vtkNew<vtkIntArray> pathIds;
   pathIds->SetName("PathId");
@@ -333,7 +278,6 @@ void SurfaceMesh::exportMesh(
     grid->InsertNextCell(VTK_QUAD, quad->GetPointIds());
 
     cellTypes->InsertNextValue(0);
-    regionIds->InsertNextValue(static_cast<int>(quadToRegion[qId]));
     quadColor->InsertNextValue(quadToAxisConstraint[qId]);
 
     pathIds->InsertNextValue(-1);
@@ -366,7 +310,6 @@ void SurfaceMesh::exportMesh(
     grid->InsertNextCell(VTK_VERTEX, vertex->GetPointIds());
 
     cellTypes->InsertNextValue(1);
-    regionIds->InsertNextValue(static_cast<int>(rId));
     quadColor->InsertNextValue(-1);
 
     pathIds->InsertNextValue(-1);
@@ -426,7 +369,6 @@ void SurfaceMesh::exportMesh(
       grid->InsertNextCell(VTK_LINE, line->GetPointIds());
 
       cellTypes->InsertNextValue(2);
-      regionIds->InsertNextValue(-1);
       quadColor->InsertNextValue(-1);
 
       pathIds->InsertNextValue(static_cast<int>(pId));
@@ -446,7 +388,6 @@ void SurfaceMesh::exportMesh(
   // ========================================================
 
   grid->GetCellData()->AddArray(cellTypes);
-  grid->GetCellData()->AddArray(regionIds);
   grid->GetCellData()->AddArray(pathIds);
   grid->GetCellData()->AddArray(pathNormals);
   grid->GetCellData()->AddArray(quadColor);

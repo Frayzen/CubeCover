@@ -13,6 +13,7 @@ const size_t NB_NODE_PER_TRI = 3;
 const size_t NB_NODE_PER_QUAD = 4;
 const size_t NB_NODE_PER_TET = 4;
 const size_t NB_NODE_PER_HEX = 8;
+const size_t NB_EDGE_PER_HEX = 12;
 const size_t NB_UNKNOWN_PER_TET = NB_NODE_PER_TET * DIMENSION;
 
 const size_t NB_FACE_PER_HEX = 6;
