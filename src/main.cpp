@@ -86,8 +86,10 @@ int main(int argc, char *argv[]) {
   size_t i = 0;
   for (PrimalRegion &pr : primalRegions) {
     SurfaceMesh surfaceMesh(pr);
-    surfaceMesh.exportMesh("test" + std::to_string(i++) + ".vtu");
-    // Cubifier cubfiier();
+    surfaceMesh.exportMesh("test" + std::to_string(i) + ".vtu");
+    Cubifier cubifier(surfaceMesh);
+    cubifier.exportMesh("cubifier" + std::to_string(i) + ".vtu");
+    i++;
   }
 #endif
 
