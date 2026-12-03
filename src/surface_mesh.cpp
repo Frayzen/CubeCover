@@ -1,5 +1,6 @@
 #include "surface_mesh.hpp"
 #include "ids.hpp"
+#include "voxel_mesh.hpp"
 
 #include <algorithm>
 #include <array>
@@ -43,21 +44,6 @@ NodeId SurfaceMesh::findCorner(Voxel target) const {
 // ============================================================
 // Find all region corners
 // ============================================================
-
-std::vector<NodeId> SurfaceMesh::findCorners() const {
-  std::vector<NodeId> res;
-  for (DualRegionId drId : region.dualRegions) {
-    std::array<IntegerSign, DIMENSION> normals = region.getRegionNormals(drId);
-    Voxel target;
-    for (Axis a = 0; a < DIMENSION; a++)
-      if (normals[a] == NEGATIVE)
-        target[a] = region.startVoxel[a];
-      else
-        target[a] = region.endVoxel[a];
-    res.push_back(findCorner(target));
-  }
-  return res;
-}
 
 std::vector<NodeId> SurfaceMesh::getNeighbours(NodeId vertexId) const {
 
@@ -177,8 +163,6 @@ std::vector<EdgeId> SurfaceMesh::findShortestPath(NodeId start,
 // ============================================================
 
 std::vector<SurfacePath> SurfaceMesh::findPaths() {
-
-  regionCorners = findCorners();
 
   paths.clear();
 
@@ -319,7 +303,6 @@ void SurfaceMesh::buildPrimalRegions() {
         .normal = missingAxis,
         .sign = averageSign,
         .regions = std::move(encounteredRegions),
-        .isInternal = false,
     });
   }
 }

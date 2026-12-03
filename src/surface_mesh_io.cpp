@@ -1,4 +1,5 @@
 #include "surface_mesh.hpp"
+#include "voxel_mesh.hpp"
 #include <vtkCellData.h>
 #include <vtkIntArray.h>
 #include <vtkLine.h>
@@ -15,7 +16,7 @@
 // Get or create vertex
 // --------------------------------------------------------
 
-NodeId SurfaceMesh::getVertexId(const GridVertex &p) {
+NodeId SurfaceMesh::getVertexId(const GridVertex p) {
   auto [it, inserted] = vertexToId.emplace(p, nodes.size());
 
   if (inserted) {
@@ -182,6 +183,14 @@ void SurfaceMesh::generateSurface() {
       addQuad({{{{x, y, zp}}, {{xp, y, zp}}, {{xp, yp, zp}}, {{x, yp, zp}}}}, 2,
               POSITIVE, dualRegionId);
     }
+  }
+
+  for (size_t i = 0; i < NB_NODE_PER_HEX; i++) {
+    GridVertex v;
+    for (Axis a = 0; a < DIMENSION; a++)
+      v[a] = region.corners[i][a];
+    assert(vertexToId.contains(v));
+    regionCorners[i] = vertexToId[v];
   }
 }
 

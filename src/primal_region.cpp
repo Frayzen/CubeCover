@@ -262,16 +262,75 @@ std::vector<PrimalRegion> buildPrimalRegions(const VoxelMesh &m) {
   while (!floodingVoxels.empty()) {
     const Voxel v = floodingVoxels.front();
     floodingVoxels.pop();
-    const VoxelId regionId = voxelToPrimalRegionIds(v.x(), v.y(), v.z());
+    const PrimalRegionId prId = voxelToPrimalRegionIds(v.x(), v.y(), v.z());
     for (const Voxel &neighbor : m.getCrossNeighbours(v)) {
       VoxelId &neighborRegionId =
           voxelToPrimalRegionIds(neighbor.x(), neighbor.y(), neighbor.z());
       if (neighborRegionId != NO_PRIMAL_REGION)
         continue;
-      neighborRegionId = regionId;
-      primalRegions[regionId].appendVoxel(neighbor);
+      neighborRegionId = prId;
+      primalRegions[prId].appendVoxel(neighbor);
+      voxelToPrimalRegionIds(v.x(), v.y(), v.z()) = prId;
       floodingVoxels.push(neighbor);
     }
   }
+
+  std::vector<Voxel> dualRegionToCorner(m.regions.size());
+  for (const DualRegion &dr : m.regions) {
+    Voxel toAdd = Voxel::Zero();
+    Voxel target = Voxel::Zero();
+    Voxel minimum = dr.startSlices;
+    Voxel maximum = dr.endSlices;
+    Voxel half = minimum + (maximum - minimum) / 2;
+
+    for (Axis d = 0; d < DIMENSION; ++d) {
+      assert(dr.boundaryNormals[d] != UNDEFINED);
+      if (dr.boundaryNormals[d] == ZERO) {
+        target[d] = (minimum[d] + maximum[d]) / 2.0;
+        continue;
+      }
+
+      toAdd[d] = dr.boundaryNormals[d] == POSITIVE ? 1 : 0;
+      target[d] = dr.boundaryNormals[d] == POSITIVE ? maximum[d] : minimum[d];
+    }
+    double minDistance = INFINITY;
+    Voxel cornerCandidate;
+    for (const Voxel &v : dr.voxels) {
+      Voxel candidate = v + toAdd;
+      bool valid = true;
+      for (Axis a = 0; a < DIMENSION; a++) {
+        if (dualParents[dr.id][a] == NO_DUAL_REGION || dr.children[a].empty())
+          continue;
+        if (candidate[a] != half[a]) {
+          valid = false;
+          break;
+        }
+        Voxel neighbour = v;
+        neighbour[a]--;
+
+        bool inBounds = (neighbour.array() > 0).all();
+        inBounds |= (neighbour.array() < m.bounds().array()).all();
+        assert(inBounds);
+        if (m.getId(neighbour) == NO_VOXEL) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid)
+        continue;
+      double dist = (candidate.cast<double>() - target.cast<double>()).norm();
+      if (dist >= minDistance)
+        continue;
+      minDistance = dist;
+      cornerCandidate = candidate;
+    }
+    assert(minDistance != INFINITY);
+    dualRegionToCorner[dr.id] = cornerCandidate;
+  }
+
+  for (PrimalRegion &pr : primalRegions)
+    for (size_t i = 0; i < pr.dualRegions.size(); i++)
+      pr.corners[i] = dualRegionToCorner[pr.dualRegions[i]];
+
   return primalRegions;
 }

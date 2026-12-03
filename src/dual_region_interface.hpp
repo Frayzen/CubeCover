@@ -14,13 +14,6 @@ struct DualRegionInterface {
   Axis nextAxis;
   Axis prevAxis;
 
-  struct AllowedCuts {
-    SliceId from;
-    SliceId to;
-    AllowedCuts(SliceId from, SliceId to) : from(from), to(to) {};
-    inline bool contains(SliceId val) const { return val >= from && val <= to; }
-  };
-
   DualRegionInterface(Axis normal, IntegerSign sign, DualRegionId regionId)
       : regionId(regionId), normal(normal), sign(sign),
         nextAxis((normal + 1) % DIMENSION),

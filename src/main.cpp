@@ -66,10 +66,10 @@ int main(int argc, char *argv[]) {
   mesh.cut(0, mesh.bounds() / 7);
   mesh.cut(0, (6 * mesh.bounds()) / 7);
 
-  mesh.cut(2, mesh.bounds() / 4);
-  Voxel cut = (3 * mesh.bounds()) / 4;
-  cut.z() -= 11;
-  mesh.cut(2, cut);
+  // mesh.cut(2, mesh.bounds() / 4);
+  // Voxel cut = (3 * mesh.bounds()) / 4;
+  // cut.z() -= 11;
+  // mesh.cut(2, cut);
 
   mesh.updateBoundaryNormals();
 

@@ -3,7 +3,8 @@
 #include "ids.hpp"
 #include "primal_region.hpp"
 #include "signed_axis.hpp"
-#include "voxel_mesh.hpp"
+#include <map>
+#include <set>
 #include <vector>
 
 using GridVertex = std::array<SliceId, 3>;
@@ -24,7 +25,6 @@ struct Surface {
   Axis normal;
   IntegerSign sign;
   std::set<DualRegionId> regions;
-  bool isInternal;
 
   bool allRegionsInSet(const std::set<DualRegionId> &dualRegionIds) const {
     for (DualRegionId id : regions) {
@@ -37,7 +37,7 @@ struct Surface {
 
 struct SurfaceMesh {
 private:
-  NodeId getVertexId(const GridVertex &p);
+  NodeId getVertexId(const GridVertex p);
 
   EdgeId getEdgeId(NodeId a, NodeId b);
 
@@ -72,7 +72,8 @@ public:
   std::vector<std::vector<EdgeId>> vertexToEdges;
 
   // Region corners
-  std::vector<NodeId> regionCorners;
+  std::array<NodeId, NB_NODE_PER_HEX> regionCorners = {NO_NODE, NO_NODE,
+                                                       NO_NODE, NO_NODE};
 
   // Paths between region corners
   std::vector<SurfacePath> paths;
@@ -93,7 +94,6 @@ public:
   std::vector<SurfacePath> findPaths();
 
   void exportMesh(std::string filename) const;
-  friend SurfaceMesh generateSurface(const VoxelMesh &m);
 };
 
 #endif

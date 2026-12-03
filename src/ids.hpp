@@ -3,6 +3,7 @@
 #include <Eigen/Core>
 #include <cstddef>
 #include <sys/types.h>
+
 using SliceId = int;
 
 const SliceId MAX_SLICE = std::numeric_limits<SliceId>::max();

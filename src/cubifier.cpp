@@ -1,8 +1,13 @@
 #include "cubifier.hpp"
 #include "ids.hpp"
 #include <Eigen/Core>
+#include <Eigen/IterativeLinearSolvers>
+#include <Eigen/LU>
 #include <Eigen/Sparse>
 
+#include <algorithm>
+#include <map>
+#include <queue>
 #include <stdexcept>
 #include <string>
 #include <vtkCellType.h>
@@ -21,6 +26,153 @@
 #include <array>
 #include <cassert>
 #include <vector>
+
+namespace {
+
+// ------------------------------------------------------------
+// Solves the scalar Laplace equation K x = 0 on the graph of the
+// stiffness matrix K.
+//
+// Nodes flagged in `isDirichlet` keep their value in `values`. Every
+// other node connected to a Dirichlet node through K is solved with
+// the conjugate gradient method and becomes Dirichlet as well. Nodes
+// in components without any Dirichlet node are left untouched: they
+// stay free for the volume stage.
+// ------------------------------------------------------------
+
+void solveLaplacianField(const Eigen::SparseMatrix<double> &K,
+                         std::vector<bool> &isDirichlet,
+                         std::vector<double> &values) {
+
+  const NodeId n = static_cast<NodeId>(K.rows());
+
+  // Nodes connected to at least one Dirichlet node.
+  std::vector<bool> connected(n, false);
+
+  std::queue<NodeId> pending;
+
+  for (NodeId i = 0; i < n; ++i) {
+
+    if (!isDirichlet[i])
+      continue;
+
+    connected[i] = true;
+    pending.push(i);
+  }
+
+  while (!pending.empty()) {
+
+    const NodeId current = pending.front();
+    pending.pop();
+
+    // K is symmetric, so column `current` lists its neighbours.
+    for (Eigen::SparseMatrix<double>::InnerIterator it(K, current); it; ++it) {
+
+      const NodeId neighbour = it.row();
+
+      if (connected[neighbour])
+        continue;
+
+      connected[neighbour] = true;
+      pending.push(neighbour);
+    }
+  }
+
+  std::vector<NodeId> unknowns;
+  std::vector<int> globalToUnknown(n, -1);
+
+  for (NodeId i = 0; i < n; ++i) {
+
+    if (isDirichlet[i] || !connected[i])
+      continue;
+
+    globalToUnknown[i] = static_cast<int>(unknowns.size());
+    unknowns.push_back(i);
+  }
+
+  if (unknowns.empty())
+    return;
+
+  // ----------------------------------------------------------
+  // Build reduced system:
+  //
+  // K_II * x_I = -K_IB * x_B
+  // ----------------------------------------------------------
+
+  std::vector<Eigen::Triplet<double>> reducedTriplets;
+
+  Eigen::VectorXd rhs = Eigen::VectorXd::Zero(unknowns.size());
+
+  for (size_t i = 0; i < unknowns.size(); ++i) {
+
+    const NodeId globalI = unknowns[i];
+
+    // Eigen's default SparseMatrix is column-major.
+    // InnerIterator(K, globalI) iterates column globalI.
+    // The varying index is it.row().
+    for (Eigen::SparseMatrix<double>::InnerIterator it(K, globalI); it; ++it) {
+
+      const NodeId globalJ = it.row();
+
+      const double value = it.value();
+
+      if (isDirichlet[globalJ]) {
+
+        rhs[i] -= value * values[globalJ];
+
+      } else if (globalToUnknown[globalJ] >= 0) {
+
+        reducedTriplets.emplace_back(i, globalToUnknown[globalJ], value);
+      }
+    }
+  }
+
+  Eigen::SparseMatrix<double> A(unknowns.size(), unknowns.size());
+
+  A.setFromTriplets(reducedTriplets.begin(), reducedTriplets.end());
+
+  A.makeCompressed();
+
+  // ----------------------------------------------------------
+  // Solve using Conjugate Gradient
+  // ----------------------------------------------------------
+
+  constexpr int MAX_ITERATIONS = 10000;
+  constexpr double TOLERANCE = 1e-10;
+
+  Eigen::ConjugateGradient<Eigen::SparseMatrix<double>,
+                           Eigen::Lower | Eigen::Upper,
+                           Eigen::IncompleteCholesky<double>>
+      solver;
+
+  solver.setMaxIterations(MAX_ITERATIONS);
+  solver.setTolerance(TOLERANCE);
+
+  solver.compute(A);
+
+  if (solver.info() != Eigen::Success) {
+    throw std::runtime_error(
+        "Failed to initialize surface conjugate gradient solver");
+  }
+
+  const Eigen::VectorXd solution = solver.solve(rhs);
+
+  if (solver.info() != Eigen::Success || !solution.allFinite()) {
+    throw std::runtime_error("Failed to solve surface harmonic system");
+  }
+
+  if (solver.iterations() >= MAX_ITERATIONS && solver.error() > TOLERANCE) {
+    throw std::runtime_error(
+        "Surface conjugate gradient did not converge within iteration limit");
+  }
+
+  for (size_t i = 0; i < unknowns.size(); ++i) {
+    values[unknowns[i]] = solution[i];
+    isDirichlet[unknowns[i]] = true;
+  }
+}
+
+} // namespace
 
 ElementMatrix Cubifier::computeHexaStiffness(const std::array<Vertex, 8> &X) {
 
@@ -178,59 +330,199 @@ void Cubifier::build() {
   };
 
   // ------------------------------------------------------------
-  // 3. Process surface constraints
+  // 3. Surface parametrization
+  //
+  // The Laplacian is first solved on the boundary quads. The boundary
+  // of each surface patch (the paths between the region corners) is
+  // pinned to the edges of the parametric unit cube, and the remaining
+  // surface nodes are solved harmonically. The position of each node
+  // is then enforced as a Dirichlet constraint for the volume
+  // Laplacian.
   // ------------------------------------------------------------
 
-  for (const Surface &surface : surfaceMesh.surfaces) {
+  const NodeId nbSurfaceNodes = static_cast<NodeId>(surfaceMesh.nodes.size());
 
-    const int normal = static_cast<int>(surface.normal);
+  // Per surface node and coordinate: is the coordinate fixed, and to
+  // which value.
+  std::vector<std::vector<bool>> surfaceFixed(
+      3, std::vector<bool>(static_cast<size_t>(nbSurfaceNodes), false));
+
+  std::vector<std::vector<double>> surfaceValue(
+      3, std::vector<double>(static_cast<size_t>(nbSurfaceNodes), 0.0));
+
+  auto setSurfaceConstraint = [&](NodeId node, int coordinate, double value) {
+    if (node >= nbSurfaceNodes) {
+      throw std::runtime_error("Invalid surface node ID");
+    }
+
+    if (surfaceFixed[coordinate][node]) {
+
+      if (std::abs(surfaceValue[coordinate][node] - value) > 1e-8) {
+        throw std::runtime_error("Inconsistent surface constraints");
+      }
+
+    } else {
+
+      surfaceFixed[coordinate][node] = true;
+      surfaceValue[coordinate][node] = value;
+    }
+  };
+
+  // ----------------------------------------------------------
+  // 3.1 Parametric position of the path nodes
+  // ----------------------------------------------------------
+
+  // Local index of a dual region inside the primal region.
+  auto localDualRegionIndex = [&](DualRegionId dualRegionId) -> size_t {
+    const auto it = std::find(region.dualRegions.begin(),
+                              region.dualRegions.end(), dualRegionId);
+
+    if (it == region.dualRegions.end()) {
+      throw std::runtime_error("Path dual region outside the primal region");
+    }
+
+    return static_cast<size_t>(it - region.dualRegions.begin());
+  };
+
+  // The primal region maps to the unit cube: a corner dual region
+  // lies on the low (0) or high (1) side of each axis depending on
+  // its normals.
+  auto parametricCorner = [&](DualRegionId dualRegionId) -> Vertex {
+    const auto normals = region.getRegionNormals(dualRegionId);
+
+    Vertex corner = Vertex::Zero();
+
+    for (Axis a = 0; a < DIMENSION; ++a) {
+      corner[a] = (normals[a] == NEGATIVE) ? 0.0 : 1.0;
+    }
+
+    return corner;
+  };
+
+  std::map<NodeId, Vertex> pathPositions;
+
+  for (const SurfacePath &path : surfaceMesh.paths) {
+
+    if (path.edges.empty()) {
+      continue;
+    }
+
+    const Vertex firstCorner = parametricCorner(path.regions[0]);
+    const Vertex secondCorner = parametricCorner(path.regions[1]);
+
+    // Walk the path from its first corner to its second corner.
+    NodeId current =
+        surfaceMesh.regionCorners[localDualRegionIndex(path.regions[0])];
+
+    std::vector<NodeId> pathNodes{current};
+
+    for (EdgeId edgeId : path.edges) {
+
+      const Edge &edge = surfaceMesh.edges[edgeId];
+
+      if (edge[0] != current && edge[1] != current) {
+        throw std::runtime_error("Non contiguous path");
+      }
+
+      current = (edge[0] == current) ? edge[1] : edge[0];
+
+      pathNodes.push_back(current);
+    }
+
+    if (current !=
+        surfaceMesh.regionCorners[localDualRegionIndex(path.regions[1])]) {
+      throw std::runtime_error("Path does not end on its second corner");
+    }
+
+    // A path is an edge of the parametric cube: only the coordinate
+    // along its axis varies (linearly), the others are constant.
+    const double nbEdges = static_cast<double>(pathNodes.size() - 1);
+
+    for (size_t k = 0; k < pathNodes.size(); ++k) {
+
+      Vertex position = firstCorner;
+
+      position[path.normal] =
+          firstCorner[path.normal] +
+          (static_cast<double>(k) / nbEdges) *
+              (secondCorner[path.normal] - firstCorner[path.normal]);
+
+      const auto [it, inserted] = pathPositions.emplace(pathNodes[k], position);
+
+      if (!inserted && (it->second - position).cwiseAbs().maxCoeff() > 1e-8) {
+        throw std::runtime_error("Inconsistent path parametrization");
+      }
+    }
+  }
+
+  // ----------------------------------------------------------
+  // 3.2 Dirichlet data for the surface Laplacian
+  // ----------------------------------------------------------
+
+  // Path nodes are fully positioned.
+  for (const auto &[node, position] : pathPositions) {
+    for (int coordinate = 0; coordinate < 3; ++coordinate) {
+      setSurfaceConstraint(node, coordinate, position[coordinate]);
+    }
+  }
+
+  // Every surface pins the normal coordinate of its nodes.
+  for (const Surface &surface : surfaceMesh.surfaces) {
 
     const double normalTarget = (surface.sign == POSITIVE) ? 1.0 : 0.0;
 
-    // Tangential axes.
-    const int axisU = (normal + 1) % 3;
-    const int axisV = (normal + 2) % 3;
-
-    // ----------------------------------------------------------
-    // 3.1 Find tangential interpolation bounds for internal
-    //     surfaces
-    // ----------------------------------------------------------
-
-    double minU = std::numeric_limits<double>::max();
-    double maxU = std::numeric_limits<double>::lowest();
-
-    double minV = std::numeric_limits<double>::max();
-    double maxV = std::numeric_limits<double>::lowest();
-
-    if (surface.isInternal) {
-
-      for (QuadId quadId : surface.quads) {
-
-        for (const auto surfaceNodeId : surfaceMesh.quads[quadId]) {
-
-          const auto &pos = surfaceMesh.nodes[surfaceNodeId].cast<double>();
-
-          minU = std::min(minU, pos[axisU]);
-          maxU = std::max(maxU, pos[axisU]);
-
-          minV = std::min(minV, pos[axisV]);
-          maxV = std::max(maxV, pos[axisV]);
-        }
-      }
-
-      if (!surface.quads.empty()) {
-
-        if (maxU - minU <= 1e-12 || maxV - minV <= 1e-12) {
-
-          throw std::runtime_error(
-              "Degenerate internal surface interpolation domain");
-        }
+    for (QuadId quadId : surface.quads) {
+      for (const auto surfaceNodeId : surfaceMesh.quads[quadId]) {
+        setSurfaceConstraint(surfaceNodeId, surface.normal, normalTarget);
       }
     }
+  }
 
-    // ----------------------------------------------------------
-    // 3.2 Apply constraints to every surface quad
-    // ----------------------------------------------------------
+  // ----------------------------------------------------------
+  // 3.3 Assemble the surface Laplacian on the boundary quads
+  // ----------------------------------------------------------
+
+  // Every boundary quad is a unit square of the voxel grid, so its Q1
+  // Laplace stiffness is the same constant matrix: 2/3 on the diagonal,
+  // -1/6 between edge neighbours and -1/3 between diagonal neighbours.
+  Eigen::Matrix4d quadStiffness;
+  quadStiffness << 4, -1, -2, -1, -1, 4, -1, -2, -2, -1, 4, -1, -1, -2, -1, 4;
+  quadStiffness /= 6.0;
+
+  std::vector<Eigen::Triplet<double>> surfaceTriplets;
+
+  surfaceTriplets.reserve(surfaceMesh.quads.size() * 16);
+
+  for (const Quad &quad : surfaceMesh.quads) {
+
+    for (int i = 0; i < 4; ++i) {
+      for (int j = 0; j < 4; ++j) {
+        surfaceTriplets.emplace_back(quad[i], quad[j], quadStiffness(i, j));
+      }
+    }
+  }
+
+  Eigen::SparseMatrix<double> surfaceK(nbSurfaceNodes, nbSurfaceNodes);
+
+  surfaceK.setFromTriplets(surfaceTriplets.begin(), surfaceTriplets.end());
+
+  surfaceK.makeCompressed();
+
+  // ----------------------------------------------------------
+  // 3.4 Solve the surface Laplacian for each coordinate
+  // ----------------------------------------------------------
+
+  for (int coordinate = 0; coordinate < 3; ++coordinate) {
+
+    solveLaplacianField(surfaceK, surfaceFixed[coordinate],
+                        surfaceValue[coordinate]);
+  }
+
+  // ----------------------------------------------------------
+  // 3.5 Enforce the position of each surface node
+  // ----------------------------------------------------------
+
+  for (const Surface &surface : surfaceMesh.surfaces) {
 
     for (QuadId quadId : surface.quads) {
 
@@ -253,25 +545,14 @@ void Cubifier::build() {
 
         quad[i++] = id;
 
-        // ------------------------------------------------------
-        // Always constrain the normal coordinate.
-        // ------------------------------------------------------
+        for (int coordinate = 0; coordinate < 3; ++coordinate) {
 
-        setConstraint(id, normal, normalTarget);
+          if (!surfaceFixed[coordinate][surfaceNodeId]) {
+            continue;
+          }
 
-        // ------------------------------------------------------
-        // Only internal surfaces constrain tangential
-        // coordinates.
-        // ------------------------------------------------------
-
-        if (surface.isInternal) {
-
-          const double u = (pos[axisU] - minU) / (maxU - minU);
-
-          const double v = (pos[axisV] - minV) / (maxV - minV);
-
-          setConstraint(id, axisU, u);
-          setConstraint(id, axisV, v);
+          setConstraint(id, coordinate,
+                        surfaceValue[coordinate][surfaceNodeId]);
         }
       }
 
