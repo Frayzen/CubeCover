@@ -326,13 +326,19 @@ VoxelMesh::computeCutRegions(Axis axis, Voxel origin) const {
 }
 
 bool VoxelMesh::cut(Axis axis, Voxel origin) {
-  assert(getId(origin) != NO_VOXEL);
+  if (getId(origin) == NO_VOXEL)
+    return false;
+  Voxel belowOrigin = origin;
+  belowOrigin[axis]--;
+  if (getId(belowOrigin) == NO_VOXEL)
+    return false;
   SliceId splittingSlice = origin[axis];
   std::array<bool, DIMENSION> mask = {true, true, true};
   mask[axis] = false;
   auto [flags, encounteredRegions, topRegionNeighbors, bottomRegionNeighbors] =
       computeCutRegions(axis, origin);
-
+  if (encounteredRegions.size() < 4 && regions.size() > 7)
+    return false;
   std::vector<DualRegionId> cutRegionToNewRegion(regions.size(),
                                                  NO_DUAL_REGION);
   for (DualRegionId cutRegionId : encounteredRegions) {
@@ -341,7 +347,6 @@ bool VoxelMesh::cut(Axis axis, Voxel origin) {
     cutRegionToNewRegion[cutRegionId] = newRegion.id;
     std::vector<Voxel> cutRegionVoxels;
     std::vector<Voxel> newRegionVoxels;
-#
     for (Voxel v : cutRegion) {
       if (flags(v.x(), v.y(), v.z()) == CutFlag::TopRegion) {
         newRegionVoxels.push_back(v);
@@ -395,18 +400,14 @@ bool VoxelMesh::cut(Axis axis, Voxel origin) {
 std::vector<Voxel> VoxelMesh::getCubeNeighbours(const Voxel &v) const {
   const Voxel dimensions = bounds();
   std::vector<Voxel> res;
-  for (int dx : {-1, 1}) {
-    for (int dy : {-1, 1}) {
-      for (int dz : {-1, 1}) {
-        Voxel neighbor = v;
-        neighbor += Voxel(dx, dy, dz);
-        if ((neighbor.array() < 0).any() ||
-            (neighbor.array() >= dimensions.array()).any())
-          continue;
-        if (getId(neighbor) != NO_VOXEL)
-          res.push_back(neighbor);
-      }
-    }
+  for (Voxel sign : signedHexOffsets) {
+    Voxel neighbor = v;
+    neighbor += sign;
+    if ((neighbor.array() < 0).any() ||
+        (neighbor.array() >= dimensions.array()).any())
+      continue;
+    if (getId(neighbor) != NO_VOXEL)
+      res.push_back(neighbor);
   }
   return res;
 }
@@ -568,9 +569,6 @@ std::vector<Voxel> VoxelMesh::findShortestPath(Voxel start, Voxel end, Axis a) {
     return (P - projection).norm();
   };
 
-  const std::array<Voxel, 6> directions = {Voxel(1, 0, 0), Voxel(-1, 0, 0),
-                                           Voxel(0, 1, 0), Voxel(0, -1, 0),
-                                           Voxel(0, 0, 1), Voxel(0, 0, -1)};
   VoxelId startId = getId(start);
   VoxelId endId = getId(end);
   distance[startId] = 0.0;

@@ -18,6 +18,11 @@ public:
   std::vector<Hex> hexes;
   std::vector<Vertex> vertices;
 
+  std::vector<Voxel> hexToVoxel;
+
+  std::vector<double> hexToDistorsion;
+  std::vector<double> hexToScaledJacobian;
+
   const SurfaceMesh &surfaceMesh;
   const VoxelMesh &mesh;
   const PrimalRegion &region;
@@ -33,7 +38,9 @@ public:
     build();
   }
 
+  void computeHeuristics();
   void exportMesh(std::string filename) const;
+  void exportProjection(std::string filename, double discretization) const;
 };
 
 #endif

@@ -92,13 +92,7 @@ QuadId SurfaceMesh::addQuad(Voxel v, Axis normal, IntegerSign normalSign) {
   Axis nextAxis = (normal + 1) % DIMENSION;
   Axis prevAxis = (normal + 2) % DIMENSION;
   size_t cornerId = 0;
-  std::array<Eigen::Vector2i, NB_NODE_PER_QUAD> offsets = {
-      Eigen::Vector2i(0, 0),
-      Eigen::Vector2i(0, 1),
-      Eigen::Vector2i(1, 1),
-      Eigen::Vector2i(1, 0),
-  };
-  for (auto offset : offsets) {
+  for (Eigen::Vector2i offset : quadOffsets) {
     cur[nextAxis] = v[nextAxis] + offset[0];
     cur[prevAxis] = v[prevAxis] + offset[1];
     corners[cornerId++] = cur;

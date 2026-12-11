@@ -128,11 +128,11 @@ std::vector<EdgeId> SurfaceMesh::findShortestPath(NodeId start, NodeId goal,
     std::set<PrimalRegionId> startRegions;
     for (Voxel v : getVoxelsAroundNode(start))
       startRegions.insert(voxelToPrimalRegion(v.x(), v.y(), v.z()));
-    std::set<PrimalRegionId> regions;
+    std::set<PrimalRegionId> startGoalCommonRegions;
     for (Voxel v : getVoxelsAroundNode(goal)) {
       PrimalRegionId primalRegionId = voxelToPrimalRegion(v.x(), v.y(), v.z());
       if (startRegions.contains(primalRegionId))
-        regions.insert(primalRegionId);
+        startGoalCommonRegions.insert(primalRegionId);
     }
 
     for (EdgeId eId : vertexToEdges[current]) {
@@ -169,10 +169,10 @@ std::vector<EdgeId> SurfaceMesh::findShortestPath(NodeId start, NodeId goal,
       for (Voxel v : getVoxelsAroundNode(neighbor))
         primalRegions.insert(voxelToPrimalRegion(v.x(), v.y(), v.z()));
       size_t amountPrimalRegionAround = 1;
-      for (auto primal : primalRegions) {
-        if (primal == NO_PRIMAL_REGION && isInternal)
+      for (PrimalRegionId primalRegionId : primalRegions) {
+        if (primalRegionId == NO_PRIMAL_REGION && isInternal)
           continue;
-        if (regions.contains(primal))
+        if (startGoalCommonRegions.contains(primalRegionId))
           amountPrimalRegionAround++;
       }
       weight /= amountPrimalRegionAround;

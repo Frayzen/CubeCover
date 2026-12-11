@@ -1,15 +1,13 @@
 #include "cubifier.hpp"
-#include "ids.hpp"
-#include <Eigen/Core>
-#include <Eigen/IterativeLinearSolvers>
-#include <Eigen/LU>
-#include <Eigen/Sparse>
+#include <array>
+#include <cassert>
+#include <vector>
 
-#include <algorithm>
-#include <map>
-#include <queue>
-#include <stdexcept>
+#include "shape_functions.hpp"
 #include <string>
+
+#include <Eigen/LU>
+#include <vtkCellData.h>
 #include <vtkCellType.h>
 #include <vtkDoubleArray.h>
 #include <vtkHexahedron.h>
@@ -20,718 +18,366 @@
 #include <vtkUnstructuredGrid.h>
 #include <vtkXMLUnstructuredGridWriter.h>
 
-#include <stdexcept>
-#include <vector>
+void Cubifier::computeHeuristics() {
+  hexToDistorsion.clear();
+  hexToScaledJacobian.clear();
 
-#include <array>
-#include <cassert>
-#include <vector>
+  hexToDistorsion.reserve(hexes.size());
+  hexToScaledJacobian.reserve(hexes.size());
 
-namespace {
+  // Add hexahedral cells.
+  for (const auto &hex : hexes) {
+    std::array<Vertex, 8> hexNodes;
+    size_t localNodeId = 0;
+    for (const auto nodeId : hex)
+      hexNodes[localNodeId++] = vertices[nodeId];
 
-// ------------------------------------------------------------
-// Solves the scalar Laplace equation K x = 0 on the graph of the
-// stiffness matrix K.
-//
-// Nodes flagged in `isDirichlet` keep their value in `values`. Every
-// other node connected to a Dirichlet node through K is solved with
-// the conjugate gradient method and becomes Dirichlet as well. Nodes
-// in components without any Dirichlet node are left untouched: they
-// stay free for the volume stage.
-// ------------------------------------------------------------
-
-void solveLaplacianField(const Eigen::SparseMatrix<double> &K,
-                         std::vector<bool> &isDirichlet,
-                         std::vector<double> &values) {
-
-  const NodeId n = static_cast<NodeId>(K.rows());
-
-  // Nodes connected to at least one Dirichlet node.
-  std::vector<bool> connected(n, false);
-
-  std::queue<NodeId> pending;
-
-  for (NodeId i = 0; i < n; ++i) {
-
-    if (!isDirichlet[i])
-      continue;
-
-    connected[i] = true;
-    pending.push(i);
-  }
-
-  while (!pending.empty()) {
-
-    const NodeId current = pending.front();
-    pending.pop();
-
-    // K is symmetric, so column `current` lists its neighbours.
-    for (Eigen::SparseMatrix<double>::InnerIterator it(K, current); it; ++it) {
-
-      const NodeId neighbour = it.row();
-
-      if (connected[neighbour])
-        continue;
-
-      connected[neighbour] = true;
-      pending.push(neighbour);
+    double minDistorsion = INFINITY;
+    Eigen::Matrix3d jacobian;
+    for (Voxel evaluateNode : signedHexOffsets) {
+      jacobian = computeHexaJacobian(hexNodes,
+                                     evaluateNode.cast<double>() * gaussValue);
+      double scaledJacobian = jacobian.determinant();
+      minDistorsion = std::min(minDistorsion, jacobian.determinant());
     }
-  }
+    hexToDistorsion.push_back(minDistorsion);
 
-  std::vector<NodeId> unknowns;
-  std::vector<int> globalToUnknown(n, -1);
-
-  for (NodeId i = 0; i < n; ++i) {
-
-    if (isDirichlet[i] || !connected[i])
-      continue;
-
-    globalToUnknown[i] = static_cast<int>(unknowns.size());
-    unknowns.push_back(i);
-  }
-
-  if (unknowns.empty())
-    return;
-
-  // ----------------------------------------------------------
-  // Build reduced system:
-  //
-  // K_II * x_I = -K_IB * x_B
-  // ----------------------------------------------------------
-
-  std::vector<Eigen::Triplet<double>> reducedTriplets;
-
-  Eigen::VectorXd rhs = Eigen::VectorXd::Zero(unknowns.size());
-
-  for (size_t i = 0; i < unknowns.size(); ++i) {
-
-    const NodeId globalI = unknowns[i];
-
-    // Eigen's default SparseMatrix is column-major.
-    // InnerIterator(K, globalI) iterates column globalI.
-    // The varying index is it.row().
-    for (Eigen::SparseMatrix<double>::InnerIterator it(K, globalI); it; ++it) {
-
-      const NodeId globalJ = it.row();
-
-      const double value = it.value();
-
-      if (isDirichlet[globalJ]) {
-
-        rhs[i] -= value * values[globalJ];
-
-      } else if (globalToUnknown[globalJ] >= 0) {
-
-        reducedTriplets.emplace_back(i, globalToUnknown[globalJ], value);
-      }
+    double minScaledJacobian;
+    jacobian = computeHexaJacobian(hexNodes);
+    minScaledJacobian = jacobian.determinant();
+    for (size_t col = 0; col < 3; col++)
+      minScaledJacobian /= jacobian.col(col).norm();
+    for (Voxel evaluateNode : signedHexOffsets) {
+      jacobian = computeHexaJacobian(hexNodes, evaluateNode.cast<double>());
+      double scaledJacobian = jacobian.determinant();
+      for (size_t col = 0; col < 3; col++)
+        scaledJacobian /= jacobian.col(col).norm();
+      minScaledJacobian = std::min(minScaledJacobian, scaledJacobian);
     }
-  }
 
-  Eigen::SparseMatrix<double> A(unknowns.size(), unknowns.size());
-
-  A.setFromTriplets(reducedTriplets.begin(), reducedTriplets.end());
-
-  A.makeCompressed();
-
-  // ----------------------------------------------------------
-  // Solve using Conjugate Gradient
-  // ----------------------------------------------------------
-
-  constexpr int MAX_ITERATIONS = 10000;
-  constexpr double TOLERANCE = 1e-10;
-
-  Eigen::ConjugateGradient<Eigen::SparseMatrix<double>,
-                           Eigen::Lower | Eigen::Upper,
-                           Eigen::IncompleteCholesky<double>>
-      solver;
-
-  solver.setMaxIterations(MAX_ITERATIONS);
-  solver.setTolerance(TOLERANCE);
-
-  solver.compute(A);
-
-  if (solver.info() != Eigen::Success) {
-    throw std::runtime_error(
-        "Failed to initialize surface conjugate gradient solver");
-  }
-
-  const Eigen::VectorXd solution = solver.solve(rhs);
-
-  if (solver.info() != Eigen::Success || !solution.allFinite()) {
-    throw std::runtime_error("Failed to solve surface harmonic system");
-  }
-
-  if (solver.iterations() >= MAX_ITERATIONS && solver.error() > TOLERANCE) {
-    throw std::runtime_error(
-        "Surface conjugate gradient did not converge within iteration limit");
-  }
-
-  for (size_t i = 0; i < unknowns.size(); ++i) {
-    values[unknowns[i]] = solution[i];
-    isDirichlet[unknowns[i]] = true;
+    hexToScaledJacobian.push_back(minScaledJacobian);
   }
 }
 
-} // namespace
+void Cubifier::exportProjection(std::string filename,
+                                double discretization) const {
+  if (!std::isfinite(discretization) || discretization <= 0.0) {
+    throw std::invalid_argument("Discretization must be finite and positive.");
+  }
 
-ElementMatrix Cubifier::computeHexaStiffness(const std::array<Vertex, 8> &X) {
+  if (filename.empty()) {
+    throw std::invalid_argument("Output filename cannot be empty.");
+  }
 
-  constexpr double a = 0.5773502691896257645;
+  if (hexes.empty()) {
+    throw std::runtime_error("Cannot export an empty hexahedral mesh.");
+  }
 
-  constexpr std::array<std::array<double, 3>, 8> signs = {{{{-1, -1, -1}},
-                                                           {{1, -1, -1}},
-                                                           {{1, 1, -1}},
-                                                           {{-1, 1, -1}},
-                                                           {{-1, -1, 1}},
-                                                           {{1, -1, 1}},
-                                                           {{1, 1, 1}},
-                                                           {{-1, 1, 1}}}};
+  if (hexToVoxel.size() != hexes.size()) {
+    throw std::runtime_error("hexToVoxel and hexes must have the same size.");
+  }
 
-  ElementMatrix Ke = ElementMatrix::Zero();
+  constexpr double tolerance = 1e-9;
+  constexpr int maxIterations = 50;
+  constexpr int maxBacktracking = 12;
+  constexpr std::size_t maxGridPoints = 100000000;
 
-  for (double xi : {-a, a}) {
-    for (double eta : {-a, a}) {
-      for (double zeta : {-a, a}) {
+  const Eigen::Vector3d offset = region.parametricOffset.cast<double>();
 
-        // Shape function gradients in reference coordinates.
-        Eigen::Matrix<double, 8, 3> dN;
+  const Eigen::Vector3d domainMin = offset;
+  const Eigen::Vector3d domainMax = offset + Eigen::Vector3d::Ones();
 
-        for (int i = 0; i < 8; ++i) {
-          const auto &s = signs[i];
+  // VTK hexahedron node ordering.
+  const int signs[8][3] = {{-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1},
+                           {-1, -1, 1},  {1, -1, 1},  {1, 1, 1},  {-1, 1, 1}};
 
-          const double sx = s[0];
-          const double sy = s[1];
-          const double sz = s[2];
+  // Generate sampling coordinates.
+  std::array<std::vector<double>, 3> coordinates;
 
-          dN(i, 0) = sx * (1.0 + sy * eta) * (1.0 + sz * zeta) / 8.0;
+  for (int axis = 0; axis < 3; ++axis) {
+    const double intervalCount = 1.0 / discretization;
 
-          dN(i, 1) = sy * (1.0 + sx * xi) * (1.0 + sz * zeta) / 8.0;
+    if (!std::isfinite(intervalCount) ||
+        intervalCount > static_cast<double>(maxGridPoints)) {
+      throw std::runtime_error("Discretization produces too many grid points.");
+    }
 
-          dN(i, 2) = sz * (1.0 + sx * xi) * (1.0 + sy * eta) / 8.0;
+    for (std::size_t i = 0;; ++i) {
+      const double x =
+          domainMin[axis] + static_cast<double>(i) * discretization;
+
+      if (x >= domainMax[axis] - tolerance) {
+        if (coordinates[axis].empty() ||
+            coordinates[axis].back() < domainMax[axis]) {
+          coordinates[axis].push_back(domainMax[axis]);
+        } else {
+          coordinates[axis].back() = domainMax[axis];
         }
-
-        // Geometric Jacobian: dx/d(xi, eta, zeta).
-        Eigen::Matrix3d J = Eigen::Matrix3d::Zero();
-
-        for (int i = 0; i < 8; ++i) {
-          J.noalias() += X[i] * dN.row(i);
-        }
-
-        const double detJ = J.determinant();
-
-        if (!std::isfinite(detJ) || detJ <= 1e-12) {
-          throw std::runtime_error("Invalid HEX8 Jacobian");
-        }
-
-        // Physical gradients:
-        // gradN = dN * J^{-1}.
-        //
-        // Solve J^T * gradN^T = dN^T instead of
-        // explicitly computing J.inverse().
-
-        Eigen::Matrix<double, 8, 3> gradN =
-            J.transpose().fullPivLu().solve(dN.transpose()).transpose();
-
-        // Integrate grad(N_i) . grad(N_j).
-        Ke.noalias() += gradN * gradN.transpose() * detJ;
+        break;
       }
+
+      coordinates[axis].push_back(x);
     }
   }
 
-  return Ke;
-}
+  const vtkIdType nx = static_cast<vtkIdType>(coordinates[0].size());
+  const vtkIdType ny = static_cast<vtkIdType>(coordinates[1].size());
+  const vtkIdType nz = static_cast<vtkIdType>(coordinates[2].size());
 
-void Cubifier::build() {
+  if (nx < 2 || ny < 2 || nz < 2) {
+    throw std::runtime_error(
+        "The sampling grid must contain at least two points "
+        "along each axis.");
+  }
 
-  vertices.clear();
-  hexes.clear();
-  quads.clear();
+  const std::size_t numberOfPoints = static_cast<std::size_t>(nx) *
+                                     static_cast<std::size_t>(ny) *
+                                     static_cast<std::size_t>(nz);
 
-  const auto start = region.startVoxel;
-  const auto diff = region.endVoxel - start;
+  if (numberOfPoints > maxGridPoints) {
+    throw std::runtime_error(
+        "Generated grid exceeds the maximum allowed size.");
+  }
 
-  using NodeIdsTensor = Eigen::Tensor<NodeId, 3>;
+  // Evaluate trilinear mapping and Jacobian.
+  auto evaluateHex = [&](const std::array<Vertex, 8> &nodes,
+                         const Eigen::Vector3d &uvw, Eigen::Vector3d &position,
+                         Eigen::Matrix3d &J) {
+    const double xi = uvw.x();
+    const double eta = uvw.y();
+    const double zeta = uvw.z();
 
-  NodeIdsTensor nodeIds(diff.x() + 1, diff.y() + 1, diff.z() + 1);
-
-  nodeIds.setConstant(NO_NODE);
-
-  // ------------------------------------------------------------
-  // 1. Create vertices and HEX8 elements
-  // ------------------------------------------------------------
-
-  const std::array<Eigen::Vector3i, 8> offsets = {{{0, 0, 0},
-                                                   {1, 0, 0},
-                                                   {1, 1, 0},
-                                                   {0, 1, 0},
-                                                   {0, 0, 1},
-                                                   {1, 0, 1},
-                                                   {1, 1, 1},
-                                                   {0, 1, 1}}};
-
-  for (const auto &voxel : region.voxels) {
-
-    Hex hex;
+    position.setZero();
+    J.setZero();
 
     for (int i = 0; i < 8; ++i) {
+      const double a = signs[i][0];
+      const double b = signs[i][1];
+      const double c = signs[i][2];
 
-      const auto pos = voxel + offsets[i];
+      const double fx = a > 0 ? xi : 1.0 - xi;
+      const double fy = b > 0 ? eta : 1.0 - eta;
+      const double fz = c > 0 ? zeta : 1.0 - zeta;
 
-      NodeId &id = nodeIds(pos.x() - start.x(), pos.y() - start.y(),
-                           pos.z() - start.z());
+      const double N = fx * fy * fz;
 
-      if (id == NO_NODE) {
+      const double dN_dxi = a * fy * fz;
+      const double dN_deta = b * fx * fz;
+      const double dN_dzeta = c * fx * fy;
 
-        id = static_cast<NodeId>(vertices.size());
+      const Eigen::Vector3d gradient(dN_dxi, dN_deta, dN_dzeta);
 
-        vertices.push_back(Vertex(static_cast<double>(pos.x()),
-                                  static_cast<double>(pos.y()),
-                                  static_cast<double>(pos.z())));
-      }
-
-      hex[i] = id;
-    }
-
-    hexes.push_back(hex);
-  }
-
-  const NodeId n = static_cast<NodeId>(vertices.size());
-
-  if (n == 0) {
-    throw std::runtime_error("No vertices were generated");
-  }
-
-  // ------------------------------------------------------------
-  // 2. Initialize Dirichlet constraints
-  // ------------------------------------------------------------
-
-  constrained = Eigen::Matrix<bool, Eigen::Dynamic, 3>::Constant(n, 3, false);
-
-  Eigen::MatrixXd boundaryValues = Eigen::MatrixXd::Zero(n, 3);
-
-  auto setConstraint = [&](NodeId id, int coordinate, double value) {
-    if (id >= n) {
-      throw std::runtime_error("Invalid boundary node ID");
-    }
-
-    if (constrained(id, coordinate)) {
-
-      const double error = std::abs(boundaryValues(id, coordinate) - value);
-
-      // if (error > 1e-8) {
-      //   throw std::runtime_error("Inconsistent boundary constraints");
-      // }
-
-    } else {
-
-      constrained(id, coordinate) = true;
-      boundaryValues(id, coordinate) = value;
+      position += N * nodes[i];
+      J += nodes[i] * gradient.transpose();
     }
   };
 
-  // ------------------------------------------------------------
-  // 3. Surface parametrization
-  //
-  // The Laplacian is first solved on the boundary quads. The boundary
-  // of each surface patch (the paths between the region corners) is
-  // pinned to the edges of the parametric unit cube, and the remaining
-  // surface nodes are solved harmonically. The position of each node
-  // is then enforced as a Dirichlet constraint for the volume
-  // Laplacian.
-  // ------------------------------------------------------------
+  // Invert trilinear mapping using damped Newton iteration.
+  auto invertHex = [&](const std::array<Vertex, 8> &nodes,
+                       const Eigen::Vector3d &point,
+                       Eigen::Vector3d &uvw) -> bool {
+    uvw = Eigen::Vector3d(0.5, 0.5, 0.5);
 
-  const NodeId nbSurfaceNodes = static_cast<NodeId>(surfaceMesh.nodes.size());
+    for (int iteration = 0; iteration < maxIterations; ++iteration) {
 
-  // Per surface node and coordinate: is the coordinate fixed, and to
-  // which value.
-  std::vector<std::vector<bool>> surfaceFixed(
-      3, std::vector<bool>(static_cast<size_t>(nbSurfaceNodes), false));
+      Eigen::Vector3d position;
+      Eigen::Matrix3d J;
 
-  std::vector<std::vector<double>> surfaceValue(
-      3, std::vector<double>(static_cast<size_t>(nbSurfaceNodes), 0.0));
+      evaluateHex(nodes, uvw, position, J);
 
-  auto setSurfaceConstraint = [&](NodeId node, int coordinate, double value) {
-    if (node >= nbSurfaceNodes) {
-      throw std::runtime_error("Invalid surface node ID");
-    }
+      const Eigen::Vector3d residual = position - point;
+      const double error = residual.norm();
 
-    if (surfaceFixed[coordinate][node]) {
-
-      // if (std::abs(surfaceValue[coordinate][node] - value) > 1e-8) {
-      //   throw std::runtime_error("Inconsistent surface constraints");
-      // }
-
-    } else {
-
-      surfaceFixed[coordinate][node] = true;
-      surfaceValue[coordinate][node] = value;
-    }
-  };
-
-  // ----------------------------------------------------------
-  // 3.1 Parametric position of the path nodes
-  // ----------------------------------------------------------
-
-  // Local index of a dual region inside the primal region.
-  auto localDualRegionIndex = [&](DualRegionId dualRegionId) -> size_t {
-    const auto it = std::find(region.dualRegions.begin(),
-                              region.dualRegions.end(), dualRegionId);
-
-    if (it == region.dualRegions.end()) {
-      throw std::runtime_error("Path dual region outside the primal region");
-    }
-
-    return static_cast<size_t>(it - region.dualRegions.begin());
-  };
-
-  // The primal region maps to the unit cube: a corner dual region
-  // lies on the low (0) or high (1) side of each axis depending on
-  // its normals.
-  auto parametricCorner = [&](DualRegionId dualRegionId) -> Vertex {
-    const auto normals = region.getRegionNormals(dualRegionId);
-
-    Vertex corner = Vertex::Zero();
-
-    for (Axis a = 0; a < DIMENSION; ++a) {
-      corner[a] = (normals[a] == NEGATIVE) ? 0.0 : 1.0;
-    }
-
-    return corner;
-  };
-
-  std::map<NodeId, Vertex> pathPositions;
-
-  for (const SurfacePath &path : surfaceMesh.paths) {
-
-    if (path.edges.empty()) {
-      continue;
-    }
-
-    const Vertex firstCorner = parametricCorner(path.regions[0]);
-    const Vertex secondCorner = parametricCorner(path.regions[1]);
-
-    // Walk the path from its first corner to its second corner.
-    NodeId current =
-        surfaceMesh.regionCorners[localDualRegionIndex(path.regions[0])];
-
-    std::vector<NodeId> pathNodes{current};
-
-    for (EdgeId edgeId : path.edges) {
-
-      const Edge &edge = surfaceMesh.edges[edgeId];
-
-      if (edge[0] != current && edge[1] != current) {
-        throw std::runtime_error("Non contiguous path");
+      if (!std::isfinite(error)) {
+        return false;
       }
 
-      current = (edge[0] == current) ? edge[1] : edge[0];
-
-      pathNodes.push_back(current);
-    }
-
-    if (current !=
-        surfaceMesh.regionCorners[localDualRegionIndex(path.regions[1])]) {
-      throw std::runtime_error("Path does not end on its second corner");
-    }
-
-    // A path is an edge of the parametric cube: only the coordinate
-    // along its axis varies (linearly), the others are constant.
-    const double nbEdges = static_cast<double>(pathNodes.size() - 1);
-
-    for (size_t k = 0; k < pathNodes.size(); ++k) {
-
-      Vertex position = firstCorner;
-
-      position[path.normal] =
-          firstCorner[path.normal] +
-          (static_cast<double>(k) / nbEdges) *
-              (secondCorner[path.normal] - firstCorner[path.normal]);
-
-      const auto [it, inserted] = pathPositions.emplace(pathNodes[k], position);
-
-      // if (!inserted && (it->second - position).cwiseAbs().maxCoeff() > 1e-8)
-      // {
-      //   throw std::runtime_error("Inconsistent path parametrization");
-      // }
-    }
-  }
-
-  // ----------------------------------------------------------
-  // 3.2 Dirichlet data for the surface Laplacian
-  // ----------------------------------------------------------
-
-  // Path nodes are fully positioned.
-  for (const auto &[node, position] : pathPositions) {
-    for (int coordinate = 0; coordinate < 3; ++coordinate) {
-      setSurfaceConstraint(node, coordinate, position[coordinate]);
-    }
-  }
-
-  // Every surface pins the normal coordinate of its nodes.
-  for (const Surface &surface : surfaceMesh.surfaces) {
-
-    const double normalTarget = (surface.sign == POSITIVE) ? 1.0 : 0.0;
-
-    for (QuadId quadId : surface.quads) {
-      for (const auto surfaceNodeId : surfaceMesh.quads[quadId]) {
-        setSurfaceConstraint(surfaceNodeId, surface.normal, normalTarget);
+      if (error < tolerance) {
+        break;
       }
-    }
-  }
 
-  // ----------------------------------------------------------
-  // 3.3 Assemble the surface Laplacian on the boundary quads
-  // ----------------------------------------------------------
+      Eigen::FullPivLU<Eigen::Matrix3d> lu(J);
 
-  // Every boundary quad is a unit square of the voxel grid, so its Q1
-  // Laplace stiffness is the same constant matrix: 2/3 on the diagonal,
-  // -1/6 between edge neighbours and -1/3 between diagonal neighbours.
-  Eigen::Matrix4d quadStiffness;
-  quadStiffness << 4, -1, -2, -1, -1, 4, -1, -2, -2, -1, 4, -1, -1, -2, -1, 4;
-  quadStiffness /= 6.0;
-
-  std::vector<Eigen::Triplet<double>> surfaceTriplets;
-
-  surfaceTriplets.reserve(surfaceMesh.quads.size() * 16);
-
-  for (const Quad &quad : surfaceMesh.quads) {
-
-    for (int i = 0; i < 4; ++i) {
-      for (int j = 0; j < 4; ++j) {
-        surfaceTriplets.emplace_back(quad[i], quad[j], quadStiffness(i, j));
+      if (!lu.isInvertible()) {
+        return false;
       }
-    }
-  }
 
-  Eigen::SparseMatrix<double> surfaceK(nbSurfaceNodes, nbSurfaceNodes);
+      const Eigen::Vector3d delta = lu.solve(residual);
 
-  surfaceK.setFromTriplets(surfaceTriplets.begin(), surfaceTriplets.end());
+      if (!delta.allFinite()) {
+        return false;
+      }
 
-  surfaceK.makeCompressed();
+      // Backtracking line search.
+      bool accepted = false;
+      double alpha = 1.0;
 
-  // ----------------------------------------------------------
-  // 3.4 Solve the surface Laplacian for each coordinate
-  // ----------------------------------------------------------
+      for (int step = 0; step < maxBacktracking; ++step) {
 
-  for (int coordinate = 0; coordinate < 3; ++coordinate) {
+        const Eigen::Vector3d candidate = uvw - alpha * delta;
 
-    solveLaplacianField(surfaceK, surfaceFixed[coordinate],
-                        surfaceValue[coordinate]);
-  }
+        Eigen::Vector3d candidatePosition;
+        Eigen::Matrix3d candidateJ;
 
-  // ----------------------------------------------------------
-  // 3.5 Enforce the position of each surface node
-  // ----------------------------------------------------------
+        evaluateHex(nodes, candidate, candidatePosition, candidateJ);
 
-  for (const Surface &surface : surfaceMesh.surfaces) {
+        const double candidateError = (candidatePosition - point).norm();
 
-    for (QuadId quadId : surface.quads) {
+        if (std::isfinite(candidateError) && candidateError < error) {
 
-      std::array<NodeId, NB_NODE_PER_QUAD> quad;
-
-      size_t i = 0;
-
-      for (const auto surfaceNodeId : surfaceMesh.quads[quadId]) {
-
-        const auto &pos = surfaceMesh.nodes[surfaceNodeId];
-
-        const auto nodePos = pos - start;
-
-        const NodeId id = nodeIds(nodePos.x(), nodePos.y(), nodePos.z());
-
-        if (id == NO_NODE) {
-          throw std::runtime_error(
-              "Surface node does not belong to the voxel region");
+          uvw = candidate;
+          accepted = true;
+          break;
         }
 
-        quad[i++] = id;
+        alpha *= 0.5;
+      }
 
-        for (int coordinate = 0; coordinate < 3; ++coordinate) {
+      if (!accepted) {
+        return false;
+      }
+    }
 
-          if (!surfaceFixed[coordinate][surfaceNodeId]) {
+    Eigen::Vector3d position;
+    Eigen::Matrix3d J;
+
+    evaluateHex(nodes, uvw, position, J);
+
+    if ((position - point).norm() > tolerance) {
+      return false;
+    }
+
+    return (uvw.array() >= -tolerance).all() &&
+           (uvw.array() <= 1.0 + tolerance).all();
+  };
+
+  // Precompute hexahedra and bounding boxes.
+  struct HexData {
+    std::array<Vertex, 8> nodes;
+    Eigen::Vector3d min;
+    Eigen::Vector3d max;
+  };
+
+  std::vector<HexData> hexData;
+  hexData.reserve(hexes.size());
+
+  for (const auto &hex : hexes) {
+    HexData data;
+
+    data.min.setConstant(std::numeric_limits<double>::max());
+
+    data.max.setConstant(std::numeric_limits<double>::lowest());
+
+    for (int i = 0; i < 8; ++i) {
+      if (hex[i] < 0 || static_cast<std::size_t>(hex[i]) >= vertices.size()) {
+        throw std::runtime_error(
+            "Hexahedron contains an invalid vertex index.");
+      }
+
+      data.nodes[i] = vertices[hex[i]].cast<double>() + offset;
+
+      data.min = data.min.cwiseMin(data.nodes[i]);
+
+      data.max = data.max.cwiseMax(data.nodes[i]);
+    }
+
+    hexData.push_back(data);
+  }
+
+  // Create projected points.
+  vtkNew<vtkPoints> points;
+  points->SetDataTypeToDouble();
+
+  const vtkIdType totalPoints = static_cast<vtkIdType>(numberOfPoints);
+
+  points->SetNumberOfPoints(totalPoints);
+
+  auto pointId = [nx, ny](vtkIdType i, vtkIdType j, vtkIdType k) {
+    return i + nx * (j + ny * k);
+  };
+
+  // Project Cartesian grid points.
+  for (vtkIdType k = 0; k < nz; ++k) {
+    for (vtkIdType j = 0; j < ny; ++j) {
+      for (vtkIdType i = 0; i < nx; ++i) {
+
+        const Eigen::Vector3d p(coordinates[0][i], coordinates[1][j],
+                                coordinates[2][k]);
+
+        bool found = false;
+        Eigen::Vector3d projected;
+
+        for (std::size_t h = 0; h < hexData.size(); ++h) {
+
+          const auto &data = hexData[h];
+
+          // Bounding-box rejection.
+          if ((p.array() < data.min.array() - tolerance).any() ||
+              (p.array() > data.max.array() + tolerance).any()) {
             continue;
           }
 
-          setConstraint(id, coordinate,
-                        surfaceValue[coordinate][surfaceNodeId]);
+          Eigen::Vector3d uvw;
+
+          if (!invertHex(data.nodes, p, uvw)) {
+            continue;
+          }
+
+          uvw = uvw.cwiseMax(0.0).cwiseMin(1.0);
+
+          // Map into voxel coordinates.
+          projected = hexToVoxel[h].cast<double>() + uvw;
+
+          found = true;
+          break;
         }
-      }
 
-      quads.push_back(quad);
-    }
-  }
-
-  // ------------------------------------------------------------
-  // 4. Assemble global stiffness matrix
-  // ------------------------------------------------------------
-
-  std::vector<Eigen::Triplet<double>> triplets;
-
-  triplets.reserve(hexes.size() * 64);
-
-  for (const auto &hex : hexes) {
-
-    std::array<Vertex, 8> elementVertices;
-
-    for (int i = 0; i < 8; ++i) {
-      elementVertices[i] = vertices[hex[i]];
-    }
-
-    const ElementMatrix Ke = computeHexaStiffness(elementVertices);
-
-    for (int i = 0; i < 8; ++i) {
-      for (int j = 0; j < 8; ++j) {
-
-        triplets.emplace_back(hex[i], hex[j], Ke(i, j));
-      }
-    }
-  }
-
-  Eigen::SparseMatrix<double> K(n, n);
-
-  K.setFromTriplets(triplets.begin(), triplets.end());
-
-  K.makeCompressed();
-
-  // ------------------------------------------------------------
-  // 5. Solve independently for u, v and w
-  // ------------------------------------------------------------
-
-  Eigen::MatrixXd mappedVertices = Eigen::MatrixXd::Zero(n, 3);
-
-  for (int coordinate = 0; coordinate < 3; ++coordinate) {
-
-    std::vector<NodeId> interior;
-    std::vector<int> globalToInterior(n, -1);
-
-    // Find vertices whose current coordinate is unknown.
-    for (NodeId i = 0; i < n; ++i) {
-
-      if (!constrained(i, coordinate)) {
-
-        globalToInterior[i] = static_cast<int>(interior.size());
-
-        interior.push_back(i);
-      }
-    }
-
-    const int ni = static_cast<int>(interior.size());
-
-    // Store prescribed values.
-    for (NodeId i = 0; i < n; ++i) {
-
-      if (constrained(i, coordinate)) {
-
-        mappedVertices(i, coordinate) = boundaryValues(i, coordinate);
-      }
-    }
-
-    if (ni == 0) {
-      continue;
-    }
-
-    // ----------------------------------------------------------
-    // Build reduced system:
-    //
-    // K_II * x_I = -K_IB * x_B
-    // ----------------------------------------------------------
-
-    std::vector<Eigen::Triplet<double>> reducedTriplets;
-
-    Eigen::VectorXd rhs = Eigen::VectorXd::Zero(ni);
-
-    for (int i = 0; i < ni; ++i) {
-
-      const NodeId globalI = interior[i];
-
-      // Eigen's default SparseMatrix is column-major.
-      // InnerIterator(K, globalI) iterates column globalI.
-      // The varying index is it.row().
-      for (Eigen::SparseMatrix<double>::InnerIterator it(K, globalI); it;
-           ++it) {
-
-        const NodeId globalJ = it.row();
-
-        const double value = it.value();
-
-        if (constrained(globalJ, coordinate)) {
-
-          rhs[i] -= value * boundaryValues(globalJ, coordinate);
-
-        } else {
-
-          reducedTriplets.emplace_back(i, globalToInterior[globalJ], value);
+        if (!found) {
+          throw std::runtime_error(
+              "Could not find a hexahedron containing point (" +
+              std::to_string(p.x()) + ", " + std::to_string(p.y()) + ", " +
+              std::to_string(p.z()) + ").");
         }
+
+        points->SetPoint(pointId(i, j, k), projected.x(), projected.y(),
+                         projected.z());
       }
-    }
-
-    Eigen::SparseMatrix<double> A(ni, ni);
-
-    A.setFromTriplets(reducedTriplets.begin(), reducedTriplets.end());
-
-    A.makeCompressed();
-
-    // ----------------------------------------------------------
-    // Solve
-    // ----------------------------------------------------------
-
-    // ----------------------------------------------------------
-    // Solve using Conjugate Gradient
-    // ----------------------------------------------------------
-
-    constexpr int MAX_ITERATIONS = 10000;
-    constexpr double TOLERANCE = 1e-10;
-
-    Eigen::ConjugateGradient<Eigen::SparseMatrix<double>,
-                             Eigen::Lower | Eigen::Upper,
-                             Eigen::IncompleteCholesky<double>>
-        solver;
-
-    solver.setMaxIterations(MAX_ITERATIONS);
-    solver.setTolerance(TOLERANCE);
-
-    solver.compute(A);
-
-    if (solver.info() != Eigen::Success) {
-      throw std::runtime_error(
-          "Failed to initialize conjugate gradient solver");
-    }
-
-    const Eigen::VectorXd solution = solver.solve(rhs);
-
-    if (solver.info() != Eigen::Success || !solution.allFinite()) {
-      throw std::runtime_error("Failed to solve harmonic system");
-    }
-
-    if (solver.iterations() >= MAX_ITERATIONS && solver.error() > TOLERANCE) {
-      throw std::runtime_error(
-          "Conjugate gradient did not converge within iteration limit");
-    }
-
-    // ----------------------------------------------------------
-    // Store this coordinate
-    // ----------------------------------------------------------
-
-    for (int i = 0; i < ni; ++i) {
-
-      mappedVertices(interior[i], coordinate) = solution[i];
     }
   }
 
-  std::cout << "SOLVED " << std::endl;
+  // Construct Cartesian hexahedral connectivity.
+  vtkNew<vtkUnstructuredGrid> grid;
+  grid->SetPoints(points);
 
-  // ------------------------------------------------------------
-  // 6. Replace original coordinates with mapped coordinates
-  // ------------------------------------------------------------
+  for (vtkIdType k = 0; k < nz - 1; ++k) {
+    for (vtkIdType j = 0; j < ny - 1; ++j) {
+      for (vtkIdType i = 0; i < nx - 1; ++i) {
 
-  for (NodeId i = 0; i < n; ++i) {
+        vtkIdType ids[8] = {pointId(i, j, k),
+                            pointId(i + 1, j, k),
+                            pointId(i + 1, j + 1, k),
+                            pointId(i, j + 1, k),
+                            pointId(i, j, k + 1),
+                            pointId(i + 1, j, k + 1),
+                            pointId(i + 1, j + 1, k + 1),
+                            pointId(i, j + 1, k + 1)};
 
-    vertices[i] = mappedVertices.row(i).transpose();
+        grid->InsertNextCell(VTK_HEXAHEDRON, 8, ids);
+      }
+    }
+  }
+
+  // Export VTU.
+  vtkNew<vtkXMLUnstructuredGridWriter> writer;
+
+  writer->SetFileName(filename.c_str());
+  writer->SetInputData(grid);
+  writer->SetDataModeToBinary();
+
+  if (writer->Write() != 1) {
+    throw std::runtime_error("Failed to write projection to " + filename);
   }
 }
-
-#include <vtkCellData.h>
-#include <vtkIntArray.h>
 
 void Cubifier::exportMesh(std::string filename) const {
   vtkNew<vtkPoints> points;
@@ -753,20 +399,36 @@ void Cubifier::exportMesh(std::string filename) const {
   alignment->SetName("alignment");
   alignment->SetNumberOfComponents(1);
 
+  bool computedHeuristics = !hexToScaledJacobian.empty();
+  vtkNew<vtkDoubleArray> scaledJacobians;
+  vtkNew<vtkDoubleArray> distorsions;
+  if (computedHeuristics) {
+    scaledJacobians->SetName("scaledJacobians");
+    scaledJacobians->SetNumberOfComponents(1);
+
+    distorsions->SetName("distorsions");
+    distorsions->SetNumberOfComponents(1);
+  }
+
   vtkNew<vtkIdList> pointIds;
 
   // Add hexahedral cells.
+  size_t hexId = 0;
   for (const auto &hex : hexes) {
     pointIds->Reset();
-
+    std::array<Vertex, 8> hexNodes;
+    size_t localNodeId = 0;
     for (const auto nodeId : hex) {
       pointIds->InsertNextId(static_cast<vtkIdType>(nodeId));
+      hexNodes[localNodeId++] = vertices[nodeId];
     }
-
     grid->InsertNextCell(VTK_HEXAHEDRON, pointIds);
-
-    // All hexahedra have alignment -1.
+    if (computedHeuristics) {
+      distorsions->InsertNextValue(hexToDistorsion[hexId]);
+      scaledJacobians->InsertNextValue(hexToScaledJacobian[hexId]);
+    }
     alignment->InsertNextValue(-1);
+    hexId++;
   }
 
   // Add quadrilateral cells.
@@ -805,10 +467,19 @@ void Cubifier::exportMesh(std::string filename) const {
     }
 
     alignment->InsertNextValue(axis);
+    if (computedHeuristics) {
+
+      scaledJacobians->InsertNextValue(-1);
+      distorsions->InsertNextValue(-1);
+    }
   }
 
   // Attach alignment to cell data.
   grid->GetCellData()->AddArray(alignment);
+  if (computedHeuristics) {
+    grid->GetCellData()->AddArray(scaledJacobians);
+    grid->GetCellData()->AddArray(distorsions);
+  }
 
   // Write VTU file.
   vtkNew<vtkXMLUnstructuredGridWriter> writer;

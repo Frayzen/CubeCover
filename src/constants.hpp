@@ -1,6 +1,7 @@
 #ifndef CONSTANTS_HPP
 #define CONSTANTS_HPP
 
+#include "ids.hpp"
 #include <cstddef>
 #include <limits>
 #include <sys/types.h>
@@ -24,4 +25,22 @@ const int INT_NAN = std::numeric_limits<int>::max();
 
 const double MIN_QUALITY_INCREASE_PER_LOOP = 0.1;
 
+const Voxel signedHexOffsets[8] = {{-1, -1, -1}, {1, -1, -1}, {1, 1, -1},
+                                   {-1, 1, -1},  {-1, -1, 1}, {1, -1, 1},
+                                   {1, 1, 1},    {-1, 1, 1}};
+const Voxel hexOffsets[8] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+                             {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+;
+const Eigen::Vector2i quadOffsets[] = {
+    Eigen::Vector2i(0, 0),
+    Eigen::Vector2i(0, 1),
+    Eigen::Vector2i(1, 1),
+    Eigen::Vector2i(1, 0),
+};
+
+constexpr double gaussValue = 0.5773502691896257645;
+
+const std::array<Voxel, 6> signedDirections = {Voxel(1, 0, 0), Voxel(-1, 0, 0),
+                                               Voxel(0, 1, 0), Voxel(0, -1, 0),
+                                               Voxel(0, 0, 1), Voxel(0, 0, -1)};
 #endif

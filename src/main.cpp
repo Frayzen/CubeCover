@@ -59,20 +59,35 @@ int main(int argc, char *argv[]) {
   tetMeshSaver.saveFaces();
 #endif
 
-  std::cout << "IN 0" << std::endl;
-  Voxel mid = mesh.bounds() / 3;
+  // B6
+  // Voxel mid = mesh.bounds() / 3;
+  // for (Axis d = 0; d < DIMENSION; d++) {
+  //   mesh.cut(d, mid);
+  // }
+  // mid.y() *= 2;
+  // mid.z() *= 2;
+  // for (Axis d = 1; d < DIMENSION; d++) {
+  //   mesh.cut(d, mid);
+  // }
+  // Voxel t(mesh.bounds().x() - 8, 5, 5);
+  // mesh.cut(0, t);
+
+  // B0
+  Voxel mid = mesh.bounds() / 2;
   for (Axis d = 0; d < DIMENSION; d++) {
     mesh.cut(d, mid);
   }
-  mid.y() *= 2;
-  mid.z() *= 2;
-  for (Axis d = 1; d < DIMENSION; d++) {
-    mesh.cut(d, mid);
-  }
+  // mesh.cut(2, mesh.bounds() / 4);
+  // mesh.cut(0, mesh.bounds() / 7);
+  // mesh.cut(0, (6 * mesh.bounds()) / 7);
+  // mid.y() *= 2;
+  // mid.z() *= 2;
+  // for (Axis d = 1; d < DIMENSION; d++) {
+  //   mesh.cut(d, mid);
+  // }
 
-  Voxel t(mesh.bounds().x() - 8, 5, 5);
-  mesh.cut(0, t);
-  std::cout << "OUT 0" << std::endl;
+  // Voxel t(mesh.bounds().x() - 8, 5, 5);
+  // mesh.cut(0, t);
 
   // mid = mesh.bounds() / 2;
   // mid.x() /= 2;
@@ -92,9 +107,7 @@ int main(int argc, char *argv[]) {
   // cut.z() -= 11;
   // mesh.cut(2, cut);
 
-  std::cout << "IN 1" << std::endl;
   mesh.updateBoundaryNormals();
-  std::cout << "OUT 1" << std::endl;
 
   // for (Axis d = 0; d < DIMENSION; d++) {
   //   mesh.saveDotfile(d, "region_adjacency" + std::to_string(d) + ".dot");
@@ -111,7 +124,10 @@ int main(int argc, char *argv[]) {
     SurfaceMesh surfaceMesh(pr);
     surfaceMesh.exportMesh("test" + std::to_string(i) + ".vtu");
     Cubifier cubifier(surfaceMesh);
+    cubifier.computeHeuristics();
     cubifier.exportMesh("cubifier" + std::to_string(i) + ".vtu");
+    cubifier.exportProjection("cubifierproject" + std::to_string(i) + ".vtu",
+                              0.1);
     i++;
   }
 #endif
