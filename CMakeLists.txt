@@ -34,6 +34,7 @@ message(DEBUG "SOURCES: ${SOURCE_FILES}")
 
 add_executable(Hexcentric ${SOURCE_FILES})
 target_include_directories(Hexcentric PRIVATE ${CMAKE_SOURCE_DIR}/src)
+find_package(OpenMP REQUIRED)
 
 target_link_libraries(Hexcentric PRIVATE Eigen3::Eigen)
 target_link_libraries(Hexcentric PRIVATE
@@ -41,6 +42,7 @@ target_link_libraries(Hexcentric PRIVATE
     VTK::CommonDataModel
     VTK::IOLegacy
     VTK::IOXML
+    OpenMP::OpenMP_CXX
 )
 
 # find_package(Kokkos 4.2 REQUIRED CONFIG)

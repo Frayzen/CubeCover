@@ -89,7 +89,8 @@ public:
 
   std::vector<NodeId> getNeighbours(NodeId vertexId) const;
 
-  std::vector<EdgeId> findShortestPath(NodeId start, NodeId goal) const;
+  std::vector<EdgeId> findShortestPath(NodeId start, NodeId goal,
+                                       bool isInternal) const;
 
   std::vector<SurfacePath> findPaths();
 

@@ -15,6 +15,7 @@ class DualRegionInterface;
 using SliceMatrix = Eigen::Matrix<bool, Eigen::Dynamic, Eigen::Dynamic>;
 
 struct DualRegion {
+  const bool isInternal() const;
   void updateBounds();
   std::array<std::vector<DualRegionInterface>, DIMENSION> children;
   // std::array<std::vector<RegionInterface>, DIMENSION> parents;

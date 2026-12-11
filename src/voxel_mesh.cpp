@@ -341,6 +341,7 @@ bool VoxelMesh::cut(Axis axis, Voxel origin) {
     cutRegionToNewRegion[cutRegionId] = newRegion.id;
     std::vector<Voxel> cutRegionVoxels;
     std::vector<Voxel> newRegionVoxels;
+#
     for (Voxel v : cutRegion) {
       if (flags(v.x(), v.y(), v.z()) == CutFlag::TopRegion) {
         newRegionVoxels.push_back(v);

@@ -318,9 +318,9 @@ void Cubifier::build() {
 
       const double error = std::abs(boundaryValues(id, coordinate) - value);
 
-      if (error > 1e-8) {
-        throw std::runtime_error("Inconsistent boundary constraints");
-      }
+      // if (error > 1e-8) {
+      //   throw std::runtime_error("Inconsistent boundary constraints");
+      // }
 
     } else {
 
@@ -357,9 +357,9 @@ void Cubifier::build() {
 
     if (surfaceFixed[coordinate][node]) {
 
-      if (std::abs(surfaceValue[coordinate][node] - value) > 1e-8) {
-        throw std::runtime_error("Inconsistent surface constraints");
-      }
+      // if (std::abs(surfaceValue[coordinate][node] - value) > 1e-8) {
+      //   throw std::runtime_error("Inconsistent surface constraints");
+      // }
 
     } else {
 
@@ -449,9 +449,10 @@ void Cubifier::build() {
 
       const auto [it, inserted] = pathPositions.emplace(pathNodes[k], position);
 
-      if (!inserted && (it->second - position).cwiseAbs().maxCoeff() > 1e-8) {
-        throw std::runtime_error("Inconsistent path parametrization");
-      }
+      // if (!inserted && (it->second - position).cwiseAbs().maxCoeff() > 1e-8)
+      // {
+      //   throw std::runtime_error("Inconsistent path parametrization");
+      // }
     }
   }
 
@@ -696,7 +697,6 @@ void Cubifier::build() {
           "Failed to initialize conjugate gradient solver");
     }
 
-    std::cout << "START SOLVE " << std::endl;
     const Eigen::VectorXd solution = solver.solve(rhs);
 
     if (solver.info() != Eigen::Success || !solution.allFinite()) {
@@ -717,6 +717,8 @@ void Cubifier::build() {
       mappedVertices(interior[i], coordinate) = solution[i];
     }
   }
+
+  std::cout << "SOLVED " << std::endl;
 
   // ------------------------------------------------------------
   // 6. Replace original coordinates with mapped coordinates

@@ -32,3 +32,10 @@ DualRegion::interfaces(const std::array<bool, DIMENSION> &axisMask) {
   }
   return res;
 }
+
+const bool DualRegion::isInternal() const {
+  for (Axis a = 0; a < DIMENSION; a++)
+    if (boundaryNormals[a] != ZERO)
+      return false;
+  return true;
+}

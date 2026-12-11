@@ -65,8 +65,15 @@ std::vector<NodeId> SurfaceMesh::getNeighbours(NodeId vertexId) const {
 // Dijkstra shortest path
 // ============================================================
 
-std::vector<EdgeId> SurfaceMesh::findShortestPath(NodeId start,
-                                                  NodeId goal) const {
+std::vector<EdgeId> SurfaceMesh::findShortestPath(NodeId start, NodeId goal,
+                                                  bool isInternal) const {
+  bool needReverse = true;
+  if (start < goal) {
+    NodeId tmp = start;
+    start = goal;
+    goal = tmp;
+    needReverse = false;
+  }
 
   using QueueItem = std::pair<double, NodeId>;
 
@@ -98,6 +105,36 @@ std::vector<EdgeId> SurfaceMesh::findShortestPath(NodeId start,
     if (current == goal)
       break;
 
+    auto getVoxelsAroundNode = [&](NodeId nodeId) {
+      std::vector<Voxel> res;
+      Voxel p = nodes[nodeId];
+      for (int i : {-1, 0}) {
+        for (int j : {-1, 0}) {
+          for (int k : {-1, 0}) {
+            Voxel v(p[0] + i, p[1] + j, p[2] + k);
+            if ((v.array() >= region.voxelMesh.bounds().array()).any())
+              continue;
+            if ((v.array() < 0).any())
+              continue;
+            res.push_back(v);
+          }
+        }
+      }
+      return res;
+    };
+
+    auto voxelToPrimalRegion = *region.voxelToPrimalRegion;
+
+    std::set<PrimalRegionId> startRegions;
+    for (Voxel v : getVoxelsAroundNode(start))
+      startRegions.insert(voxelToPrimalRegion(v.x(), v.y(), v.z()));
+    std::set<PrimalRegionId> regions;
+    for (Voxel v : getVoxelsAroundNode(goal)) {
+      PrimalRegionId primalRegionId = voxelToPrimalRegion(v.x(), v.y(), v.z());
+      if (startRegions.contains(primalRegionId))
+        regions.insert(primalRegionId);
+    }
+
     for (EdgeId eId : vertexToEdges[current]) {
 
       const Edge &edge = edges[eId];
@@ -125,6 +162,20 @@ std::vector<EdgeId> SurfaceMesh::findShortestPath(NodeId start,
       // Done in order to prefer sharp edges rather than planar surfaces
       if (amountDifferentAxis == 1)
         weight *= (1 + weight / 100.0);
+      // Done in order to discriminate nodes
+
+      Voxel p = nodes[neighbor];
+      std::set<PrimalRegionId> primalRegions;
+      for (Voxel v : getVoxelsAroundNode(neighbor))
+        primalRegions.insert(voxelToPrimalRegion(v.x(), v.y(), v.z()));
+      size_t amountPrimalRegionAround = 1;
+      for (auto primal : primalRegions) {
+        if (primal == NO_PRIMAL_REGION && isInternal)
+          continue;
+        if (regions.contains(primal))
+          amountPrimalRegionAround++;
+      }
+      weight /= amountPrimalRegionAround;
 
       const double candidate = currentDist + weight;
 
@@ -153,7 +204,8 @@ std::vector<EdgeId> SurfaceMesh::findShortestPath(NodeId start,
     path.push_back(previousEdge[current]);
   }
 
-  std::reverse(path.begin(), path.end());
+  if (needReverse)
+    std::reverse(path.begin(), path.end());
 
   return path;
 }
@@ -175,8 +227,11 @@ std::vector<SurfacePath> SurfaceMesh::findPaths() {
     path.regions[0] = firstDrId;
     path.regions[1] = secondDrId;
     path.normal = axis;
+    const DualRegion &firstDr = region.voxelMesh.regions[firstDrId];
+    const DualRegion &secondDr = region.voxelMesh.regions[secondDrId];
+    bool isInternal = firstDr.isInternal() || secondDr.isInternal();
     path.edges = findShortestPath(regionCorners[firstDualLocalId],
-                                  regionCorners[secondDualLocalId]);
+                                  regionCorners[secondDualLocalId], isInternal);
     const PathId pathId = paths.size();
 
     for (EdgeId eId : path.edges)

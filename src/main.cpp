@@ -28,7 +28,11 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
 
-  VoxelMesh mesh(tetMesh, 50);
+  std::cout << "READ MESH" << std::endl;
+  VoxelMesh mesh(tetMesh, 30);
+  mesh.voxelSize = 1;
+  mesh.origin = Vertex(0, 0, 0);
+  std::cout << "FINISH MESH" << std::endl;
 
   std::vector<Voxel> junctions;
 // #define COMPUTEJUNCTIONS
@@ -55,27 +59,46 @@ int main(int argc, char *argv[]) {
   tetMeshSaver.saveFaces();
 #endif
 
-  Voxel mid = mesh.bounds() / 2;
-  mid[2] += 5;
+  std::cout << "IN 0" << std::endl;
+  Voxel mid = mesh.bounds() / 3;
   for (Axis d = 0; d < DIMENSION; d++) {
     mesh.cut(d, mid);
   }
+  mid.y() *= 2;
+  mid.z() *= 2;
+  for (Axis d = 1; d < DIMENSION; d++) {
+    mesh.cut(d, mid);
+  }
 
-  // mid.z() = 5;
+  Voxel t(mesh.bounds().x() - 8, 5, 5);
+  mesh.cut(0, t);
+  std::cout << "OUT 0" << std::endl;
+
+  // mid = mesh.bounds() / 2;
+  // mid.x() /= 2;
+  // mid.y() *= 1.5;
+  // mid.z() *= 1.3;
+  // for (Axis d = 0; d < DIMENSION; d++) {
+  //   mesh.cut(d, mid);
+  // }
+
+  // mid = Voxel(2, 2, mesh.bounds().z() - 8);
   // assert(mesh.cut(2, mid));
-  mesh.cut(0, mesh.bounds() / 7);
-  mesh.cut(0, (6 * mesh.bounds()) / 7);
+  // mesh.cut(0, mesh.bounds() / 7);
+  // mesh.cut(0, (6 * mesh.bounds()) / 7);
 
   // mesh.cut(2, mesh.bounds() / 4);
   // Voxel cut = (3 * mesh.bounds()) / 4;
   // cut.z() -= 11;
   // mesh.cut(2, cut);
 
+  std::cout << "IN 1" << std::endl;
   mesh.updateBoundaryNormals();
+  std::cout << "OUT 1" << std::endl;
 
-  for (Axis d = 0; d < DIMENSION; d++) {
-    mesh.saveDotfile(d, "region_adjacency" + std::to_string(d) + ".dot");
-  }
+  // for (Axis d = 0; d < DIMENSION; d++) {
+  //   mesh.saveDotfile(d, "region_adjacency" + std::to_string(d) + ".dot");
+  // }
 
   std::vector<Voxel> corners;
   saveDual("dual.vtu", mesh);
@@ -99,6 +122,8 @@ int main(int argc, char *argv[]) {
   std::fill(junctionFlags.begin(), junctionFlags.end(), false);
   for (auto voxel : junctions)
     junctionFlags[mesh.getId(voxel)] = true;
+
+  std::vector<bool> cornerFlag(mesh.nbVoxel, false);
 
   std::vector<bool> allowedCutX(mesh.nbVoxel);
   std::vector<bool> allowedCutY(mesh.nbVoxel);
@@ -164,8 +189,12 @@ int main(int argc, char *argv[]) {
     for (Voxel v : p.voxels) {
       assert(primalRegionId[mesh.getId(v)] == NO_PRIMAL_REGION);
       primalRegionId[mesh.getId(v)] = p.id;
+      for (const Voxel &c : p.corners)
+        if (c == v)
+          cornerFlag[mesh.getId(v)] = true;
     }
   saver.addField("primalRegionId", primalRegionId);
+  saver.addField("cornerFlag", cornerFlag);
 #endif
 
   saver.saveMesh();
